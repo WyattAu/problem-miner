@@ -1,0 +1,33 @@
+---
+evidence: 0.5
+time_to_money: 0.5
+risk: 0.2
+pointer: https://github.com/supabase/supabase/issues/6435
+class: public-tracker
+company: Supabase
+fetched: 2026-12-24
+finding: pm-dac8cbd8133c0f91
+---
+
+# Supabase — feature request cluster
+
+| field | value |
+|---|---|
+| evidence | 0.5 (public-tracker) |
+| time_to_money | 0.5 |
+| risk | 0.2 (public ToS-compliant source) |
+| class | public-tracker |
+| company | Supabase |
+
+## Signal
+> # Feature request
+
+Supabase's public-tracker at issue #6435 “Allow newlines in SMS OTP template” matches the `feature-request` problem pattern (feature request cluster).
+The quoted sentence is verbatim source text — quote-or-reject (REQ-2): digests without a resolvable verbatim quote are dropped, never guessed.
+No estate mapping is declared yet — default time_to_money 0.5; declare one in config/estate-fit.toml when it exists.
+
+## Estate fit
+_not mapped — operator review_.
+
+## Pointer
+https://github.com/supabase/supabase/issues/6435 (fetched 2026-12-24)
