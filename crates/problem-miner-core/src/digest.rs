@@ -1,9 +1,12 @@
 //! Digest emission and template lint (REQ-4).
 //!
 //! One signal per file into `intel/`, filename grammar
-//! `YYYY-MM-DD-<company-slug>-<problem-slug>.md` (the stem is the
-//! ingest title, need-radar `ingest.rs:60-63`, so slugs carry the
-//! searchable payload). The file carries:
+//! `YYYY-MM-DD-<company-slug>-<problem-slug>.md` (the stem keeps ids
+//! stable across re-runs). The human-readable need statement rides in
+//! the `title` front-matter field, which need-radar's ingest override
+//! reads (`ingest.rs:60-63`); without it the ingest falls back to the
+//! filename stem as the need statement — machine-sortable, not
+//! decision-grade. The file carries:
 //!
 //! 1. a `---` front-matter block with the machine fields need-radar's
 //!    scorer reads (`evidence`, `time_to_money`, `risk` — parsed by
@@ -78,6 +81,7 @@ pub fn render(input: &DigestInput) -> Rendered {
     let _ = writeln!(fm, "company: {}", f.company);
     let _ = writeln!(fm, "fetched: {}", f.fetched_on);
     let _ = writeln!(fm, "finding: {}", f.id);
+    let _ = writeln!(fm, "title: {} — {}", f.company, input.matched.label);
     let _ = writeln!(fm, "---\n");
 
     // Visible template per SPEC REQ-4, exactly.
@@ -244,6 +248,9 @@ pub fn lint(content: &str) -> Result<()> {
     }
     if factors.pointer.as_ref().is_none_or(|p| p.trim().is_empty()) {
         problems.push("front-matter 'pointer' missing".to_string());
+    }
+    if !meta.contains_key("title") {
+        problems.push("front-matter 'title' missing (need-radar's ingest override — without it the filename stem becomes the need statement)".to_string());
     }
     if !body.contains("## Signal") {
         problems.push("'## Signal' section missing".to_string());
@@ -479,5 +486,19 @@ mod tests {
             ("2026-12-24", "acme", "replacement-gap")
         );
         assert!(parse_filename("not-a-date").is_none());
+    }
+
+    #[test]
+    fn lint_requires_title_frontmatter() {
+        // Regression: without `title`, need-radar's ingest falls back to the
+        // filename stem as the need statement (observed 2026-12-24: need
+        // statement was "2026-12-24-grafana-labs-manual-workaround").
+        let with_title = "---\nevidence: 0.6\ntime_to_money: 0.5\nrisk: 0.2\npointer: https://example.com/x\ntitle: Acme — replacement gap named\n---\n\n# Acme — replacement gap named\n\n## Signal\n\n> we tried every BI tool and bolted exports onto spreadsheets\n\nquote source line\n\n## Estate fit\n\nfit\n\n## Pointer\n\nhttps://example.com/x (fetched 2026-12-24)\n";
+        if let Err(e) = lint(with_title) {
+            panic!("with_title fixture failed lint: {e}");
+        }
+        let no_title = with_title.replace("title: Acme — replacement gap named\n", "");
+        let err = lint(&no_title).unwrap_err().to_string();
+        assert!(err.contains("'title' missing"), "got: {err}");
     }
 }

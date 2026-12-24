@@ -7,6 +7,7 @@ class: job-posting
 company: Pango.ai
 fetched: 2026-12-24
 finding: pm-f6e970215c0bb833
+title: Pango.ai — internal tooling gap
 ---
 
 # Pango.ai — internal tooling gap

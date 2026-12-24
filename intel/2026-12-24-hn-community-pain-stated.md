@@ -7,6 +7,7 @@ class: complaint-thread
 company: HN community
 fetched: 2026-12-24
 finding: pm-4f6bc5bf6816257b
+title: HN community — pain stated
 ---
 
 # HN community — pain stated

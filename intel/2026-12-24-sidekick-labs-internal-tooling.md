@@ -7,6 +7,7 @@ class: job-posting
 company: Sidekick Labs
 fetched: 2026-12-24
 finding: pm-f2e5ab99bced8cbb
+title: Sidekick Labs — internal tooling gap
 ---
 
 # Sidekick Labs — internal tooling gap
