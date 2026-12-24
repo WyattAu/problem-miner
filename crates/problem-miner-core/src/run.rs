@@ -421,7 +421,11 @@ pub fn select_top_n(index: &FindingsIndex, cap: usize) -> Vec<(Finding, GradeRow
         .values()
         .filter(|f| f.status == FindingStatus::Candidate)
         .map(|f| {
-            let row = grade::base_row(f.class, f.tier);
+            let row = if f.class == crate::config::SourceClass::JobPosting {
+                grade::posting_row(grade::classify_posting(&f.quote))
+            } else {
+                grade::base_row(f.class, f.tier)
+            };
             let cor = corroborated.get(&f.id).copied().unwrap_or(false);
             let graded = grade::corroborate(&[row], usize::from(cor) + 1);
             let mut f2 = f.clone();
@@ -539,10 +543,11 @@ mod tests {
     #[test]
     fn corroboration_steps_one_row_up_in_selection() {
         let mut index = FindingsIndex::default();
-        index.findings.insert(
-            "j".into(),
-            finding("j", SourceClass::JobPosting, "Acme", "gap", "2026-12-24"),
-        );
+        let mut j = finding("j", SourceClass::JobPosting, "Acme", "gap", "2026-12-24");
+        // Buying language: keeps the JobPosting base row (0.7) under the
+        // hiring-vs-buying classification (2026-12-24).
+        j.quote = "we are evaluating vendors for the stack".into();
+        index.findings.insert("j".into(), j);
         index.findings.insert(
             "k".into(),
             finding(

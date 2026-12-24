@@ -1,5 +1,5 @@
 ---
-evidence: 0.7
+evidence: 0.3
 time_to_money: 1.0
 risk: 0.2
 pointer: https://news.ycombinator.com/item?id=50718784
@@ -14,7 +14,7 @@ title: Sidekick Labs — internal tooling gap
 
 | field | value |
 |---|---|
-| evidence | 0.7 (job-posting) |
+| evidence | 0.3 (job-posting) |
 | time_to_money | 1.0 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | job-posting |
