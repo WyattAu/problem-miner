@@ -1,5 +1,5 @@
 ---
-evidence: 0.5
+evidence: 0.4
 time_to_money: 0.5
 risk: 0.2
 pointer: https://github.com/nextcloud/server/issues/64505
@@ -8,17 +8,21 @@ company: Nextcloud
 fetched: 2026-12-24
 finding: pm-7a067a939358d787
 title: Nextcloud — manual workaround described
+source_date: 2026-09-17
+buyer: vendor-downstream (sufferers are users, not the vendor)
 ---
 
 # Nextcloud — manual workaround described
 
 | field | value |
 |---|---|
-| evidence | 0.5 (public-tracker) |
+| evidence | 0.4 (public-tracker; age×buyer calibrated) |
 | time_to_money | 0.5 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | public-tracker |
 | company | Nextcloud |
+| source date | 2026-09-17 |
+| buyer | vendor-downstream (sufferers are users, not the vendor) |
 
 ## Signal
 > I manually updated Nextcloud from Version 34.

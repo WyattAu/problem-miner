@@ -8,17 +8,21 @@ company: Pango.ai
 fetched: 2026-12-24
 finding: pm-f6e970215c0bb833
 title: Pango.ai — internal tooling gap
+source_date: 2026-12-01
+buyer: the company itself
 ---
 
 # Pango.ai — internal tooling gap
 
 | field | value |
 |---|---|
-| evidence | 0.3 (job-posting) |
+| evidence | 0.3 (job-posting; age×buyer calibrated) |
 | time_to_money | 1.0 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | job-posting |
 | company | Pango.ai |
+| source date | 2026-12-01 |
+| buyer | the company itself |
 
 ## Signal
 > <p>Bonus points: you&#x27;ve taken a product from 0 to 1, shipped LLM-powered features or agentic workflows to production (not just demos), or built internal tools that made other engineers more productive.

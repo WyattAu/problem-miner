@@ -1,5 +1,5 @@
 ---
-evidence: 0.5
+evidence: 0.2
 time_to_money: 0.5
 risk: 0.2
 pointer: https://github.com/grafana/grafana/issues/43347
@@ -8,17 +8,21 @@ company: Grafana Labs
 fetched: 2026-12-24
 finding: pm-42d7a8a17875a534
 title: Grafana Labs — manual workaround described
+source_date: 2021-12-20
+buyer: vendor-downstream (sufferers are users, not the vendor)
 ---
 
 # Grafana Labs — manual workaround described
 
 | field | value |
 |---|---|
-| evidence | 0.5 (public-tracker) |
+| evidence | 0.2 (public-tracker; age×buyer calibrated) |
 | time_to_money | 0.5 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | public-tracker |
 | company | Grafana Labs |
+| source date | 2021-12-20 |
+| buyer | vendor-downstream (sufferers are users, not the vendor) |
 
 ## Signal
 > I had to manually recreate them all.

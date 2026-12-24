@@ -1,5 +1,5 @@
 ---
-evidence: 0.5
+evidence: 0.2
 time_to_money: 0.5
 risk: 0.2
 pointer: https://github.com/PostHog/posthog/issues/14796
@@ -8,17 +8,21 @@ company: PostHog
 fetched: 2026-12-24
 finding: pm-6be5dda692358da8
 title: PostHog — feature request cluster
+source_date: 2023-03-16
+buyer: vendor-downstream (sufferers are users, not the vendor)
 ---
 
 # PostHog — feature request cluster
 
 | field | value |
 |---|---|
-| evidence | 0.5 (public-tracker) |
+| evidence | 0.2 (public-tracker; age×buyer calibrated) |
 | time_to_money | 0.5 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | public-tracker |
 | company | PostHog |
+| source date | 2023-03-16 |
+| buyer | vendor-downstream (sufferers are users, not the vendor) |
 
 ## Signal
 > ## Is your feature request related to a problem?

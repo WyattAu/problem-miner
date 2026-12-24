@@ -1,5 +1,5 @@
 ---
-evidence: 0.5
+evidence: 0.2
 time_to_money: 0.5
 risk: 0.2
 pointer: https://github.com/getsentry/sentry/issues/18904
@@ -8,17 +8,21 @@ company: Sentry
 fetched: 2026-12-24
 finding: pm-f7769381d2c1595a
 title: Sentry — feature request cluster
+source_date: 2020-05-19
+buyer: vendor-downstream (sufferers are users, not the vendor)
 ---
 
 # Sentry — feature request cluster
 
 | field | value |
 |---|---|
-| evidence | 0.5 (public-tracker) |
+| evidence | 0.2 (public-tracker; age×buyer calibrated) |
 | time_to_money | 0.5 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | public-tracker |
 | company | Sentry |
+| source date | 2020-05-19 |
+| buyer | vendor-downstream (sufferers are users, not the vendor) |
 
 ## Signal
 > Feature request: Default rate limit for projects

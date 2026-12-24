@@ -57,6 +57,12 @@ pub struct DigestInput<'a> {
     pub risk_value: f64,
     /// Risk note (e.g. "public ToS-compliant source").
     pub risk_note: String,
+    /// Final evidence after the age-decay × buyer-scope calibration
+    /// (2026-12-24). The front-matter `evidence:` the need-radar scorer
+    /// reads — the ladder row alone is the pre-calibration value.
+    pub evidence_final: f64,
+    /// Buyer-scope note (who would buy the fix).
+    pub buyer_note: String,
 }
 
 /// Render the digest file content.
@@ -64,7 +70,8 @@ pub struct DigestInput<'a> {
 pub fn render(input: &DigestInput) -> Rendered {
     let f = input.finding;
     let filename = format!("{}-{}-{}.md", f.fetched_on, f.company_slug, f.problem_slug);
-    let evidence = input.row.value();
+    // Final calibrated evidence (age × buyer) — see DigestInput docs.
+    let evidence = input.evidence_final;
     let ttm = grade::time_to_money(input.estate_fit.is_some());
     let class = f.class.as_str();
 
@@ -82,6 +89,10 @@ pub fn render(input: &DigestInput) -> Rendered {
     let _ = writeln!(fm, "fetched: {}", f.fetched_on);
     let _ = writeln!(fm, "finding: {}", f.id);
     let _ = writeln!(fm, "title: {} — {}", f.company, input.matched.label);
+    if let Some(sd) = &f.source_date {
+        let _ = writeln!(fm, "source_date: {sd}");
+    }
+    let _ = writeln!(fm, "buyer: {}", input.buyer_note);
     let _ = writeln!(fm, "---\n");
 
     // Visible template per SPEC REQ-4, exactly.
@@ -90,7 +101,7 @@ pub fn render(input: &DigestInput) -> Rendered {
     let _ = writeln!(body);
     let _ = writeln!(body, "| field | value |");
     let _ = writeln!(body, "|---|---|");
-    let _ = writeln!(body, "| evidence | {evidence:.1} ({class}) |");
+    let _ = writeln!(body, "| evidence | {evidence:.1} ({class}; age×buyer calibrated) |");
     let _ = writeln!(body, "| time_to_money | {ttm:.1} |");
     let _ = writeln!(
         body,
@@ -99,6 +110,10 @@ pub fn render(input: &DigestInput) -> Rendered {
     );
     let _ = writeln!(body, "| class | {class} |");
     let _ = writeln!(body, "| company | {} |", f.company);
+    if let Some(sd) = &f.source_date {
+        let _ = writeln!(body, "| source date | {sd} |");
+    }
+    let _ = writeln!(body, "| buyer | {} |", input.buyer_note);
     let _ = writeln!(body);
     let _ = writeln!(body, "## Signal");
     let _ = writeln!(body, "> {}", input.matched.quote);
@@ -333,6 +348,7 @@ mod tests {
             pattern_id: "replacement-gap".into(),
             tier: Tier::Strong,
             fetched_on: "2026-12-24".into(),
+            source_date: None,
             status: crate::state::FindingStatus::Candidate,
             digest_file: None,
             corroborated: false,
@@ -358,6 +374,11 @@ mod tests {
             estate_fit: None,
             risk_value: 0.2,
             risk_note: "public ToS-compliant source".into(),
+            evidence_final: 0.6,
+            buyer_note: grade::buyer_label(grade::buyer_scope(
+                crate::config::SourceClass::ComplaintThread,
+            ))
+            .to_string(),
         }
     }
 
@@ -372,11 +393,12 @@ mod tests {
         let body = split_frontmatter(&r.content).1;
         assert!(body.trim_start().starts_with("# Acme — replacement gap\n"));
         for row in [
-            "| evidence | 0.6 (complaint-thread) |",
+            "| evidence | 0.6 (complaint-thread; age×buyer calibrated) |",
             "| time_to_money | 0.5 |",
             "| risk | 0.2 (public ToS-compliant source) |",
             "| class | complaint-thread |",
             "| company | Acme |",
+            "| buyer | commenting team (speaks for its own pain) |",
         ] {
             assert!(body.contains(row), "missing row: {row}");
         }

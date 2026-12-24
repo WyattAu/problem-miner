@@ -105,6 +105,11 @@ pub struct Finding {
     pub tier: Tier,
     /// Fetch date `YYYY-MM-DD` (ordering within a run).
     pub fetched_on: String,
+    /// Source item's own date `YYYY-MM-DD` when declared (HN/GitHub
+    /// `created_at`); None when the format does not declare one.
+    /// Feeds the evidence age decay (REQ-3, 2026-12-24).
+    #[serde(default)]
+    pub source_date: Option<String>,
     /// Lifecycle stage.
     pub status: FindingStatus,
     /// Digest filename once written.
@@ -335,6 +340,7 @@ mod tests {
             pattern_id: "replacement-gap".into(),
             tier: Tier::Strong,
             fetched_on: "2026-12-24".into(),
+            source_date: Some("2026-12-01".into()),
             status: FindingStatus::Candidate,
             digest_file: None,
             corroborated: false,

@@ -159,6 +159,105 @@ pub const fn posting_row(signal: PostingSignal) -> GradeRow {
     }
 }
 
+/// Who would actually buy a fix for this signal. Vendor-downstream
+/// (a tracker issue on an OSS product) means the sufferer is one of
+/// many users, not the named company — weaker demand than a team
+/// speaking for itself (2026-12-24 calibration).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuyerScope {
+    /// OSS tracker issue: the sufferer is downstream users of the named
+    /// vendor, not the vendor.
+    VendorDownstream,
+    /// Complaint thread: the commenter speaks for their own team.
+    CommentingTeam,
+    /// Job posting: the company itself.
+    HiringCompany,
+}
+
+/// Buyer factor per scope.
+#[must_use]
+pub const fn buyer_factor(scope: BuyerScope) -> f64 {
+    match scope {
+        BuyerScope::VendorDownstream => 0.8,
+        BuyerScope::CommentingTeam | BuyerScope::HiringCompany => 1.0,
+    }
+}
+
+/// Buyer scope for a source class.
+#[must_use]
+pub const fn buyer_scope(class: crate::config::SourceClass) -> BuyerScope {
+    match class {
+        crate::config::SourceClass::PublicTracker => BuyerScope::VendorDownstream,
+        crate::config::SourceClass::ComplaintThread => BuyerScope::CommentingTeam,
+        crate::config::SourceClass::JobPosting => BuyerScope::HiringCompany,
+    }
+}
+
+/// Digest-table label for a buyer scope.
+#[must_use]
+pub const fn buyer_label(scope: BuyerScope) -> &'static str {
+    match scope {
+        BuyerScope::VendorDownstream => {
+            "vendor-downstream (sufferers are users, not the vendor)"
+        }
+        BuyerScope::CommentingTeam => "commenting team (speaks for its own pain)",
+        BuyerScope::HiringCompany => "the company itself",
+    }
+}
+
+/// Age decay on the source item's own date (REQ-3, 2026-12-24: a 2021
+/// issue must not outrank a 2026 complaint). `source_date`/`today` are
+/// `YYYY-MM-DD`. Unknown age is penalized conservatively (0.75) so
+/// undated sources cannot outrank fresh ones.
+#[must_use]
+pub fn age_factor(source_date: Option<&str>, today: &str) -> f64 {
+    let Some(d) = source_date else {
+        return 0.75;
+    };
+    let days = match civil_days(d, today) {
+        Some(n) => n,
+        None => return 0.75,
+    };
+    if days < 0 {
+        // Future-dated source: parsing quirk — treat as fresh.
+        return 1.0;
+    }
+    match days {
+        0..=180 => 1.0,
+        181..=365 => 0.9,
+        366..=730 => 0.75,
+        _ => 0.5,
+    }
+}
+
+/// Whole days between two `YYYY-MM-DD` dates (None on unparseable
+/// input). Days-based civil arithmetic — no time library in this crate.
+#[must_use]
+fn civil_days(from: &str, to: &str) -> Option<i64> {
+    fn ymd(s: &str) -> Option<(i64, i64, i64)> {
+        let mut it = s.split('-');
+        let y = it.next()?.parse::<i64>().ok()?;
+        let m = it.next()?.parse::<i64>().ok()?;
+        let d = it.next()?.parse::<i64>().ok()?;
+        Some((y, m, d))
+    }
+    let (y1, m1, d1) = ymd(from)?;
+    let (y2, m2, d2) = ymd(to)?;
+    // Hinnant's civil_from_days inverse, compressed. m is 1..=12 so
+    // `m + 9` is always positive; rem_euclid keeps the invariant
+    // sign-safe regardless.
+    const fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = y - era * 400;
+        let mp = (m + 9).rem_euclid(12);
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    }
+    Some(days_from_civil(y2, m2, d2) - days_from_civil(y1, m1, d1))
+}
+
 /// Map a rubric match onto the ladder's base row (REQ-3's table, incl.
 /// the 0.6 row for complaints naming a concrete replacement gap).
 #[must_use]
@@ -346,6 +445,46 @@ mod tests {
         // corroboration must not lift it.
         let rows = [GradeRow::HiringToBuild, GradeRow::HiringToBuild];
         assert_eq!(corroborate(&rows, 3), GradeRow::HiringToBuild);
+    }
+
+    #[test]
+    fn age_decay_table() {
+        // REQ-3 calibration (2026-12-24): a 2021 tracker issue must not
+        // outrank a 2026 complaint.
+        let today = "2026-12-24";
+        assert!((age_factor(Some("2026-12-01"), today) - 1.0).abs() < f64::EPSILON);
+        assert!((age_factor(Some("2026-07-01"), today) - 1.0).abs() < f64::EPSILON);
+        assert!((age_factor(Some("2026-01-15"), today) - 0.9).abs() < f64::EPSILON);
+        assert!((age_factor(Some("2025-06-01"), today) - 0.75).abs() < f64::EPSILON);
+        assert!((age_factor(Some("2021-09-13"), today) - 0.5).abs() < f64::EPSILON);
+        // Unknown age: conservative 0.75 — undated never beats fresh.
+        assert!((age_factor(None, today) - 0.75).abs() < f64::EPSILON);
+        // Unparseable date: same conservative treatment.
+        assert!((age_factor(Some("not-a-date"), today) - 0.75).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn buyer_scope_and_factor() {
+        use crate::config::SourceClass;
+        assert_eq!(buyer_scope(SourceClass::PublicTracker), BuyerScope::VendorDownstream);
+        assert_eq!(buyer_scope(SourceClass::ComplaintThread), BuyerScope::CommentingTeam);
+        assert_eq!(buyer_scope(SourceClass::JobPosting), BuyerScope::HiringCompany);
+        assert!((buyer_factor(BuyerScope::VendorDownstream) - 0.8).abs() < f64::EPSILON);
+        assert!((buyer_factor(BuyerScope::CommentingTeam) - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn stale_tracker_issue_decays_below_fresh_complaint() {
+        // The observed defect: grafana#43347 (2021) ranked #1. Row 0.5
+        // (pain stated) × age 0.5 (>2y) × buyer 0.8 (vendor-downstream)
+        // = 0.20 — below a fresh complaint's 0.5.
+        let stale = GradeRow::PainStated.value() * age_factor(Some("2021-09-13"), "2026-12-24")
+            * buyer_factor(BuyerScope::VendorDownstream);
+        let fresh = GradeRow::PainStated.value() * age_factor(Some("2026-12-01"), "2026-12-24")
+            * buyer_factor(BuyerScope::CommentingTeam);
+        assert!((stale - 0.2).abs() < 1e-9, "stale = {stale}");
+        assert!((fresh - 0.5).abs() < f64::EPSILON);
+        assert!(fresh > stale);
     }
 
     #[test]

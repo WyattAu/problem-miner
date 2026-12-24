@@ -100,16 +100,16 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
 
     if opts.dry_run {
         // Planned top-N from the index; no fetch, no write (REQ-8).
-        let picks = select_top_n(&index, opts.cap);
+        let today = ids::today();
+        let picks = select_top_n(&index, opts.cap, &today);
         report.lines.push(format!(
             "dry-run: {} un-digested candidates, top-{} planned:",
             picks.len(),
             opts.cap.min(picks.len())
         ));
-        for (finding, row) in &picks {
+        for (finding, _row, evidence) in &picks {
             report.lines.push(format!(
-                "  {} {} {} {}",
-                row.value(),
+                "  {evidence:.2} {} {} {}",
                 finding.fetched_on,
                 finding.id,
                 finding.company_slug.clone() + "/" + &finding.problem_slug
@@ -139,10 +139,10 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
     }
 
     // Digest selection + emission (REQ-8 cap).
-    let picks = select_top_n(&index, opts.cap);
+    let picks = select_top_n(&index, opts.cap, &today);
     std::fs::create_dir_all(&opts.intel_dir)
         .map_err(|e| crate::error::Error::Io(format!("{}: {e}", opts.intel_dir.display())))?;
-    for (finding, row) in picks {
+    for (finding, row, evidence_final) in picks {
         let matched = rubric::Matched {
             pattern_id: finding.pattern_id.clone(),
             label: finding.problem_label.clone(),
@@ -158,6 +158,8 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
             estate_fit: fit,
             risk_value: grade::risk(rub),
             risk_note: rub.risk_note.clone(),
+            evidence_final,
+            buyer_note: grade::buyer_label(grade::buyer_scope(finding.class)).to_string(),
         };
         let rendered = digest::render(&input);
         digest::lint(&rendered.content)?;
@@ -336,6 +338,7 @@ async fn run_source(
                 pattern_id: matched.pattern_id,
                 tier: matched.tier,
                 fetched_on: candidate.fetched_on,
+                source_date: candidate.source_date,
                 status: FindingStatus::Candidate,
                 digest_file: None,
                 corroborated: false,
@@ -393,7 +396,7 @@ fn record_skip(
 /// fetched-date desc), with corroboration applied (REQ-3/REQ-8).
 /// Returns (finding, graded row) pairs in selection order.
 #[must_use]
-pub fn select_top_n(index: &FindingsIndex, cap: usize) -> Vec<(Finding, GradeRow)> {
+pub fn select_top_n(index: &FindingsIndex, cap: usize, today: &str) -> Vec<(Finding, GradeRow, f64)> {
     // Corroboration: group by (company_slug, problem_slug); ≥2 distinct
     // classes → step the best base row up one row, capped at 0.9
     // (REQ-3); guesses never step (they are never in the index).
@@ -416,7 +419,7 @@ pub fn select_top_n(index: &FindingsIndex, cap: usize) -> Vec<(Finding, GradeRow
         })
         .collect();
 
-    let mut rows: Vec<(Finding, GradeRow)> = index
+    let mut rows: Vec<(Finding, GradeRow, f64)> = index
         .findings
         .values()
         .filter(|f| f.status == FindingStatus::Candidate)
@@ -428,15 +431,22 @@ pub fn select_top_n(index: &FindingsIndex, cap: usize) -> Vec<(Finding, GradeRow
             };
             let cor = corroborated.get(&f.id).copied().unwrap_or(false);
             let graded = grade::corroborate(&[row], usize::from(cor) + 1);
+            // Final evidence = ladder row × age decay × buyer scope
+            // (REQ-3 calibration, 2026-12-24): a stale tracker issue
+            // read by downstream users must not outrank fresh
+            // first-party pain.
+            let age = grade::age_factor(f.source_date.as_deref(), today);
+            let buyer = grade::buyer_factor(grade::buyer_scope(f.class));
+            let evidence_final = (graded.value() * age * buyer).min(0.9);
             let mut f2 = f.clone();
             f2.corroborated = cor;
-            (f2, graded)
+            (f2, graded, evidence_final)
         })
         .collect();
-    // (evidence desc, fetched-date desc, id asc) — total order, deterministic.
+    // (final-evidence desc, fetched-date desc, id asc) — total order,
+    // deterministic.
     rows.sort_by(|a, b| {
-        b.1.value()
-            .partial_cmp(&a.1.value())
+        b.2.partial_cmp(&a.2)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| b.0.fetched_on.cmp(&a.0.fetched_on))
             .then_with(|| a.0.id.cmp(&b.0.id))
@@ -489,6 +499,7 @@ mod tests {
             pattern_id: ids::slug(problem),
             tier: Tier::Strong,
             fetched_on: fetched.into(),
+            source_date: None,
             status: FindingStatus::Candidate,
             digest_file: None,
             corroborated: false,
@@ -525,7 +536,7 @@ mod tests {
         d.status = FindingStatus::Digested;
         index.findings.insert("d".into(), d);
 
-        let picks = select_top_n(&index, 2);
+        let picks = select_top_n(&index, 2, "2026-12-24");
         assert_eq!(picks.len(), 2, "cap enforced");
         // a and c corroborate (acme/gap from 2 classes) → 0.6 → 0.7.
         // Order: evidence desc ties at 0.7 (a, c corroborated; b alone
@@ -534,10 +545,16 @@ mod tests {
         assert_eq!(picks[0].0.id, "a");
         assert!(picks[0].0.corroborated);
         assert_eq!(picks[0].1, GradeRow::JobPosting);
+        // Final evidence: a is ComplaintThread — corroborated to
+        // JobPosting 0.7, but age unknown (0.75) × buyer 1.0 → 0.525;
+        // b (job-posting "we built it in-house") is HiringToBuild 0.3
+        // under the hiring-vs-buying prior. a sorts first on the tie by
+        // fetched-date (12-24 > 12-23).
+        assert!((picks[0].2 - 0.525).abs() < 1e-9, "a = {}", picks[0].2);
         assert_eq!(picks[1].0.id, "c");
         assert!(picks[1].0.corroborated);
         // b (12-23) and d (digested) stay out of the cap-2 window.
-        assert!(picks.iter().all(|(f, _)| f.id != "b" && f.id != "d"));
+        assert!(picks.iter().all(|(f, _, _)| f.id != "b" && f.id != "d"));
     }
 
     #[test]
@@ -562,8 +579,8 @@ mod tests {
             "t".into(),
             finding("t", SourceClass::PublicTracker, "Acme", "gap", "2026-12-24"),
         );
-        let picks = select_top_n(&index, 10);
-        for (f, row) in picks {
+        let picks = select_top_n(&index, 10, "2026-12-24");
+        for (f, row, _) in picks {
             assert!(f.corroborated);
             // Every base row steps up exactly once (job 0.7 → 0.8,
             // complaint/tracker 0.6 → 0.7; the 0.9 cap binds only from
@@ -577,7 +594,7 @@ mod tests {
     fn empty_run_is_a_no_op_success() {
         // REQ-8: a run that finds nothing is a no-op exit 0.
         let index = FindingsIndex::default();
-        let picks = select_top_n(&index, 40);
+        let picks = select_top_n(&index, 40, "2026-12-24");
         assert!(picks.is_empty());
     }
 
@@ -680,7 +697,7 @@ regex = "we (built|maintain) (it|our) in.house"
             }
         });
         assert_eq!(report.findings_new, 1, "one quote-or-reject hit");
-        let picks = select_top_n(&index, opts.cap);
+        let picks = select_top_n(&index, opts.cap, "2026-12-24");
         assert_eq!(picks.len(), 1);
         std::fs::create_dir_all(&opts.intel_dir).unwrap();
         let matched = rubric::Matched {
@@ -697,6 +714,8 @@ regex = "we (built|maintain) (it|our) in.house"
             estate_fit: None,
             risk_value: grade::risk(rub_cfg),
             risk_note: rub_cfg.risk_note.clone(),
+            evidence_final: picks[0].2,
+            buyer_note: grade::buyer_label(grade::buyer_scope(picks[0].0.class)).to_string(),
         };
         let rendered = digest::render(&input);
         digest::lint(&rendered.content).unwrap();

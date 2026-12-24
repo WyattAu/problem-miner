@@ -1,5 +1,5 @@
 ---
-evidence: 0.5
+evidence: 0.2
 time_to_money: 0.5
 risk: 0.2
 pointer: https://github.com/grafana/grafana/issues/73443
@@ -8,17 +8,21 @@ company: Grafana Labs
 fetched: 2026-12-24
 finding: pm-e8bf59874d51477f
 title: Grafana Labs — feature request cluster
+source_date: 2023-08-17
+buyer: vendor-downstream (sufferers are users, not the vendor)
 ---
 
 # Grafana Labs — feature request cluster
 
 | field | value |
 |---|---|
-| evidence | 0.5 (public-tracker) |
+| evidence | 0.2 (public-tracker; age×buyer calibrated) |
 | time_to_money | 0.5 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | public-tracker |
 | company | Grafana Labs |
+| source date | 2023-08-17 |
+| buyer | vendor-downstream (sufferers are users, not the vendor) |
 
 ## Signal
 > -- Please only use this template for submitting feature requests -->

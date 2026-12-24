@@ -1,5 +1,5 @@
 ---
-evidence: 0.5
+evidence: 0.2
 time_to_money: 0.5
 risk: 0.2
 pointer: https://github.com/supabase/supabase/issues/6435
@@ -8,17 +8,21 @@ company: Supabase
 fetched: 2026-12-24
 finding: pm-dac8cbd8133c0f91
 title: Supabase — feature request cluster
+source_date: 2021-09-20
+buyer: vendor-downstream (sufferers are users, not the vendor)
 ---
 
 # Supabase — feature request cluster
 
 | field | value |
 |---|---|
-| evidence | 0.5 (public-tracker) |
+| evidence | 0.2 (public-tracker; age×buyer calibrated) |
 | time_to_money | 0.5 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | public-tracker |
 | company | Supabase |
+| source date | 2021-09-20 |
+| buyer | vendor-downstream (sufferers are users, not the vendor) |
 
 ## Signal
 > # Feature request

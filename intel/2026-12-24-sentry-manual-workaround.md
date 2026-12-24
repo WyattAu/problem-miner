@@ -1,5 +1,5 @@
 ---
-evidence: 0.5
+evidence: 0.3
 time_to_money: 0.5
 risk: 0.2
 pointer: https://github.com/getsentry/sentry/issues/101582
@@ -8,17 +8,21 @@ company: Sentry
 fetched: 2026-12-24
 finding: pm-fadb2f0084859bf8
 title: Sentry — manual workaround described
+source_date: 2025-10-16
+buyer: vendor-downstream (sufferers are users, not the vendor)
 ---
 
 # Sentry — manual workaround described
 
 | field | value |
 |---|---|
-| evidence | 0.5 (public-tracker) |
+| evidence | 0.3 (public-tracker; age×buyer calibrated) |
 | time_to_money | 0.5 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | public-tracker |
 | company | Sentry |
+| source date | 2025-10-16 |
+| buyer | vendor-downstream (sufferers are users, not the vendor) |
 
 ## Signal
 > The workaround at the moment, in extreme cases, is to delete the entire project in Sentry.

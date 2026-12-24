@@ -1,5 +1,5 @@
 ---
-evidence: 0.6
+evidence: 0.3
 time_to_money: 0.5
 risk: 0.2
 pointer: https://news.ycombinator.com/item?id=21521068
@@ -8,17 +8,21 @@ company: Metabase
 fetched: 2026-12-24
 finding: pm-b79f69b413c6cd77
 title: Metabase — replacement gap named
+source_date: 2019-11-13
+buyer: commenting team (speaks for its own pain)
 ---
 
 # Metabase — replacement gap named
 
 | field | value |
 |---|---|
-| evidence | 0.6 (complaint-thread) |
+| evidence | 0.3 (complaint-thread; age×buyer calibrated) |
 | time_to_money | 0.5 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | complaint-thread |
 | company | Metabase |
+| source date | 2019-11-13 |
+| buyer | commenting team (speaks for its own pain) |
 
 ## Signal
 > We tried metabase which is awesome , but Redash is also great and easy to setup as well if your team knows sql then Redash is better

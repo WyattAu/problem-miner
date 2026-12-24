@@ -175,6 +175,11 @@ pub struct Candidate {
     pub body: String,
     /// Fetch date `YYYY-MM-DD` (digest pointer + ordering).
     pub fetched_on: String,
+    /// Source item's own date `YYYY-MM-DD` when the source declares one
+    /// (HN `created_at`, GitHub issue `created_at`); None when the
+    /// source format does not declare one (Lever epoch — v1 leaves it
+    /// unknown and grading applies the conservative unknown-age factor).
+    pub source_date: Option<String>,
 }
 
 /// Parse one fetched body into candidates (pure; transport-free).
@@ -246,6 +251,10 @@ fn parse_hn_search(
             company: company.to_string(),
             body: text.to_string(),
             fetched_on: fetched_on.to_string(),
+            source_date: hit
+                .get("created_at")
+                .and_then(Value::as_str)
+                .map(|d| d.get(..10).unwrap_or(d).to_string()),
         });
     }
     Ok(out)
@@ -286,6 +295,10 @@ fn parse_hn_item(json: &Value, fetched_on: &str) -> Result<Vec<Candidate>, Scrap
             company,
             body: text,
             fetched_on: fetched_on.to_string(),
+            source_date: json
+                .get("created_at")
+                .and_then(Value::as_str)
+                .map(|d| d.get(..10).unwrap_or(d).to_string()),
         });
     }
     Ok(out)
@@ -345,6 +358,10 @@ fn parse_gh_issues(
             company: company.to_string(),
             body: text,
             fetched_on: fetched_on.to_string(),
+            source_date: issue
+                .get("created_at")
+                .and_then(Value::as_str)
+                .map(|d| d.get(..10).unwrap_or(d).to_string()),
         });
     }
     Ok(out)
@@ -399,6 +416,9 @@ fn parse_lever_jobs(
             company: company.to_string(),
             body: text.to_string(),
             fetched_on: fetched_on.to_string(),
+            // Lever declares createdAt as epoch-ms; left unknown in v1 —
+            // grading applies the conservative unknown-age factor.
+            source_date: None,
         });
     }
     Ok(out)

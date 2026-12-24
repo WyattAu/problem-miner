@@ -1,5 +1,5 @@
 ---
-evidence: 0.5
+evidence: 0.2
 time_to_money: 0.5
 risk: 0.2
 pointer: https://github.com/metabase/metabase/issues/12537
@@ -8,17 +8,21 @@ company: Metabase
 fetched: 2026-12-24
 finding: pm-e7ba0a1ef7673abb
 title: Metabase — feature request cluster
+source_date: 2020-05-14
+buyer: vendor-downstream (sufferers are users, not the vendor)
 ---
 
 # Metabase — feature request cluster
 
 | field | value |
 |---|---|
-| evidence | 0.5 (public-tracker) |
+| evidence | 0.2 (public-tracker; age×buyer calibrated) |
 | time_to_money | 0.5 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | public-tracker |
 | company | Metabase |
+| source date | 2020-05-14 |
+| buyer | vendor-downstream (sufferers are users, not the vendor) |
 
 ## Signal
 > **Is your feature request related to a problem?

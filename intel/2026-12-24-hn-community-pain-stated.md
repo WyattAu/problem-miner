@@ -1,5 +1,5 @@
 ---
-evidence: 0.5
+evidence: 0.2
 time_to_money: 0.5
 risk: 0.2
 pointer: https://news.ycombinator.com/item?id=35803153
@@ -8,17 +8,21 @@ company: HN community
 fetched: 2026-12-24
 finding: pm-4f6bc5bf6816257b
 title: HN community — pain stated
+source_date: 2023-05-03
+buyer: commenting team (speaks for its own pain)
 ---
 
 # HN community — pain stated
 
 | field | value |
 |---|---|
-| evidence | 0.5 (complaint-thread) |
+| evidence | 0.2 (complaint-thread; age×buyer calibrated) |
 | time_to_money | 0.5 |
 | risk | 0.2 (public ToS-compliant source) |
 | class | complaint-thread |
 | company | HN community |
+| source date | 2023-05-03 |
+| buyer | commenting team (speaks for its own pain) |
 
 ## Signal
 > I&#x27;m fiddling around with embedded linux devices and deploying and debugging software is a pain.
