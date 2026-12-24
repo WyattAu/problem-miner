@@ -7,11 +7,25 @@
 # Seed list (operator open question 1, resolved 2026-12-24): a dozen
 # well-known dev-tool companies whose public trackers are
 # scraping-friendly + HN Algolia endpoints (deterministic public JSON,
-# no auth). Reddit is NOT seeded: its public JSON endpoints 403
-# unauthenticated fetches from this network class — the class is fully
-# supported by the code (format + rubric exist), and a reddit source
-# can be uncommented if fetchability changes. That is the v1 defer
-# note, per the construction order.
+# no auth).
+#
+# API-class sources (kind = "api", resolved 2026-12-24 after the v1
+# run skipped all 17 sources): robots.txt governs crawlers over HTML
+# paths, not clients of a documented public read API. Both seeded API
+# hosts (hn.algolia.com — https://hn.algolia.com/api, GitHub REST) do
+# not serve /robots.txt (404), and REQ-5's fail-closed posture was
+# treating that as an unknown crawl posture, skipping endpoints
+# robots.txt never meant to govern. For kind = "api" sources the
+# robots gate is bypassed ONLY: the deny-list override, https-only,
+# no-credentials, public-data-only (401/403 = skip and record), ≥2s
+# per-host rate limits, and the named UA all still apply. Sources
+# without kind default to "scrape" (full robots posture, fail-closed).
+#
+# Reddit is NOT seeded: its public JSON endpoints 403 unauthenticated
+# fetches from this network class — listed explicitly under
+# [[disabled]] below with the reason (class support exists in code;
+# re-enable by moving it to [[sources]] if fetchability changes).
+# That is the v1 defer note, per the construction order.
 
 [ratelimits]
 # Hard floor is 2s per host (REQ-5); values here may raise, never lower.
@@ -31,6 +45,7 @@ class = "complaint-thread"
 company = "Grafana"
 url = "https://hn.algolia.com/api/v1/search_by_date?query=grafana%20%22in%20house%22&tags=comment&hitsPerPage=50"
 format = "hn_search"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "hn-metabase-pain"
@@ -38,6 +53,7 @@ class = "complaint-thread"
 company = "Metabase"
 url = "https://hn.algolia.com/api/v1/search_by_date?query=metabase%20%22we%20tried%22&tags=comment&hitsPerPage=50"
 format = "hn_search"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "hn-supabase-pain"
@@ -45,6 +61,7 @@ class = "complaint-thread"
 company = "Supabase"
 url = "https://hn.algolia.com/api/v1/search_by_date?query=supabase%20%22switched%22&tags=comment&hitsPerPage=50"
 format = "hn_search"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "hn-tool-gap-community"
@@ -52,18 +69,22 @@ class = "complaint-thread"
 company = "HN community"
 url = "https://hn.algolia.com/api/v1/search_by_date?query=%22is%20there%20a%20tool%20that%22&tags=story&hitsPerPage=30"
 format = "hn_search"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 # ── job-posting (REQ-1 class 1): Ask HN "Who is hiring?" monthly thread
 #    (comments = postings; rubric filters for internal-tooling gaps).
 #    The thread id below is pinned; bump monthly (deterministic v1 —
-#    no discovery crawl).
+#    no discovery crawl). Pin verified via Algolia items/50716606 on
+#    2026-12-24: "Ask HN: Who is hiring? (December 2026)", 226
+#    comments; the previous pin (39757258) resolved to a dead comment.
 
 [[sources]]
 id = "hn-whoishiring-2026-12"
 class = "job-posting"
 company = "whoishiring"
-url = "https://hn.algolia.com/api/v1/items/39757258"
+url = "https://hn.algolia.com/api/v1/items/50716606"
 format = "hn_item"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 # ── public-tracker (REQ-1 class 3): public GitHub issue trackers of
 #    the seed companies, recurring clusters first (sort=comments).
@@ -74,6 +95,7 @@ class = "public-tracker"
 company = "Grafana Labs"
 url = "https://api.github.com/repos/grafana/grafana/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "gh-supabase-issues"
@@ -81,6 +103,7 @@ class = "public-tracker"
 company = "Supabase"
 url = "https://api.github.com/repos/supabase/supabase/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "gh-posthog-issues"
@@ -88,6 +111,7 @@ class = "public-tracker"
 company = "PostHog"
 url = "https://api.github.com/repos/PostHog/posthog/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "gh-sentry-issues"
@@ -95,6 +119,7 @@ class = "public-tracker"
 company = "Sentry"
 url = "https://api.github.com/repos/getsentry/sentry/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "gh-mattermost-issues"
@@ -102,6 +127,7 @@ class = "public-tracker"
 company = "Mattermost"
 url = "https://api.github.com/repos/mattermost/mattermost/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "gh-ghost-issues"
@@ -109,6 +135,7 @@ class = "public-tracker"
 company = "Ghost"
 url = "https://api.github.com/repos/TryGhost/Ghost/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "gh-nextcloud-issues"
@@ -116,6 +143,7 @@ class = "public-tracker"
 company = "Nextcloud"
 url = "https://api.github.com/repos/nextcloud/server/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "gh-metabase-issues"
@@ -123,6 +151,7 @@ class = "public-tracker"
 company = "Metabase"
 url = "https://api.github.com/repos/metabase/metabase/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "gh-calcom-issues"
@@ -130,6 +159,7 @@ class = "public-tracker"
 company = "Cal.com"
 url = "https://api.github.com/repos/calcom/cal.com/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "gh-n8n-issues"
@@ -137,6 +167,7 @@ class = "public-tracker"
 company = "n8n"
 url = "https://api.github.com/repos/n8n-io/n8n/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "gh-airbyte-issues"
@@ -144,6 +175,7 @@ class = "public-tracker"
 company = "Airbyte"
 url = "https://api.github.com/repos/airbytehq/airbyte/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
 id = "gh-element-issues"
@@ -151,20 +183,17 @@ class = "public-tracker"
 company = "Element"
 url = "https://api.github.com/repos/element-hq/element-web/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
-# ── deferred examples (fetchability/ToS check first; deny.toml is the
-#    override, these are commented out, i.e. unreachable):
+# ── explicitly disabled targets (REQ-5: a disablement is a recorded
+#    decision with its reason, never a silent omission; these are
+#    unreachable by deny-by-default — move to [[sources]] only when
+#    the blocker is resolved, never force-enable):
 
-# [[sources]]
-# id = "reddit-selfhosted-pain"
-# class = "complaint-thread"
-# company = "r/selfhosted"
-# url = "https://www.reddit.com/r/selfhosted/search.json?q=%22is+there+a+tool%22&restrict_sr=1&limit=30"
-# format = "reddit_json"   # not a v1 format yet — Reddit deferred (403 unauth)
+[[disabled]]
+id = "reddit-selfhosted-pain"
+reason = "public JSON endpoints 403 unauthenticated fetches from this network class (verified 2026-12-24); format=reddit_json not implemented in v1 either — re-enable only if fetchability changes"
 
-# [[sources]]
-# id = "lever-acme-jobs"
-# class = "job-posting"
-# company = "Acme"
-# url = "https://api.lever.co/v0/postings/acme?mode=json"
-# format = "lever_jobs"
+[[disabled]]
+id = "lever-acme-jobs"
+reason = "format=lever_jobs not implemented in v1; api.lever.co is API-class (kind=api) when it lands, but there is no v1 parser — placeholder for a future real company id"

@@ -67,6 +67,47 @@ pub enum SourceFormat {
     LeverJobs,
 }
 
+/// Fetch-surface class of a source: which REQ-5 gates apply.
+///
+/// Resolution of the 2026-12-24 v1 tuning (all 17 seeded sources
+/// skipped): robots.txt governs crawlers over HTML paths, not clients
+/// of a documented public read API. Both seeded API hosts
+/// (`api.github.com`, `hn.algolia.com`) return 404 for /robots.txt,
+/// and the fail-closed posture was treating that as an unknown crawl
+/// posture — skipping API endpoints robots.txt was never meant to
+/// govern.
+///
+/// - `scrape` (default): full crawler posture — robots.txt fetched,
+///   cached, enforced fail-closed.
+/// - `api`: documented public read API — the robots gate is bypassed
+///   for these sources ONLY. Every other REQ-5 gate still applies:
+///   hard deny-list override, https-only, no credentials,
+///   public-data-only (a 401/403 is skip+record), ≥2s per-host
+///   spacing, named UA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// HTML/page scraping: robots.txt gate enforced (default).
+    #[default]
+    Scrape,
+    /// Documented public read API: robots gate bypassed, everything
+    /// else enforced.
+    Api,
+}
+
+/// One explicitly disabled fetch target from `sources.toml`. Unreachable
+/// by construction (deny-by-default: only `[[sources]]` entries are
+/// fetched); listed so a disablement is a recorded decision with its
+/// reason, never a silent omission. Load-time validation forbids an id
+/// being both enabled and disabled.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DisabledSource {
+    /// The id the entry would carry if enabled.
+    pub id: String,
+    /// Why it is disabled (fetchability, ToS, format gap, …).
+    pub reason: String,
+}
+
 /// One fetch target from `sources.toml`. Anything not listed here is
 /// unreachable (deny-by-default, REQ-5).
 #[derive(Debug, Clone, Deserialize)]
@@ -83,6 +124,11 @@ pub struct Source {
     pub url: String,
     /// Body parser to apply.
     pub format: SourceFormat,
+    /// Fetch-surface class (REQ-5): `scrape` (default) enforces the
+    /// robots.txt gate; `api` bypasses the robots gate only — deny
+    /// list, public-data-only, rate limits, and UA all still apply.
+    #[serde(default)]
+    pub kind: SourceKind,
     /// Pages to walk per run (pagination cursor, REQ-7). Default 1.
     #[serde(default = "default_max_pages")]
     pub max_pages: u32,
@@ -184,6 +230,9 @@ pub struct EstateFit {
 pub struct Config {
     /// Fetch targets (deny-by-default).
     pub sources: Vec<Source>,
+    /// Explicitly disabled targets with reasons (never fetched; an id
+    /// must not appear on both sides — validated at load).
+    pub disabled: Vec<DisabledSource>,
     /// Hard deny list.
     pub deny: DenyConfig,
     /// Rate limits (floors validated).
@@ -214,6 +263,21 @@ impl Config {
         let limits_raw = read_toml::<RateLimitsToml>(&dir.join("sources.toml"))?;
         let ratelimits = limits_raw.ratelimits.unwrap_or_default();
         validate_limits(&ratelimits)?;
+
+        // An id may not be both enabled and disabled: the disabled list
+        // documents unreachable targets, it must never shadow a live
+        // one (fail loudly — that would be a config contradiction).
+        let enabled: std::collections::BTreeSet<_> =
+            raw.sources.iter().map(|s| s.id.as_str()).collect();
+        for d in &raw.disabled {
+            if enabled.contains(d.id.as_str()) {
+                return Err(Error::Config(format!(
+                    "{}: source id '{}' is both enabled and disabled — pick one side",
+                    dir.join("sources.toml").display(),
+                    d.id
+                )));
+            }
+        }
 
         let mut rubrics = BTreeMap::new();
         for class in SourceClass::ALL {
@@ -257,6 +321,7 @@ impl Config {
 
         Ok(Config {
             sources: raw.sources,
+            disabled: raw.disabled,
             deny,
             ratelimits,
             rubrics,
@@ -304,6 +369,10 @@ fn read_toml<T: for<'de> Deserialize<'de>>(path: &std::path::Path) -> Result<T> 
 struct SourcesToml {
     #[serde(default)]
     sources: Vec<Source>,
+    /// Explicitly disabled targets with their reason (documentation +
+    /// collision guard; never fetched).
+    #[serde(default)]
+    disabled: Vec<DisabledSource>,
 }
 
 #[derive(Deserialize)]
@@ -540,6 +609,63 @@ regex = "internal tool(s"
         ]);
         let err = format!("{}", Config::load(&dir).unwrap_err());
         assert!(err.contains("deny-by-default"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn api_kind_defaults_to_scrape_and_parses_explicit() {
+        let dir = full_dir(
+            r#"
+[[sources]]
+id = "explicit-api"
+class = "public-tracker"
+company = "Grafana"
+url = "https://api.github.com/repos/grafana/grafana/issues"
+format = "gh_issues"
+kind = "api"
+"#,
+            &[],
+        );
+        let cfg = Config::load(&dir).unwrap();
+        // No kind key → scrape (full robots posture); explicit "api" → Api.
+        assert_eq!(cfg.sources[0].kind, SourceKind::Scrape);
+        assert_eq!(cfg.sources[1].kind, SourceKind::Api);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabled_sources_parse_with_reason_and_stay_unreachable() {
+        let dir = full_dir(
+            r#"
+[[disabled]]
+id = "reddit-selfhosted-pain"
+reason = "403 unauthenticated fetches from this network class; no v1 format"
+"#,
+            &[],
+        );
+        let cfg = Config::load(&dir).unwrap();
+        assert_eq!(cfg.sources.len(), 1, "disabled entry is not a source");
+        assert_eq!(cfg.disabled.len(), 1);
+        assert_eq!(cfg.disabled[0].id, "reddit-selfhosted-pain");
+        assert!(cfg.disabled[0].reason.contains("403"), "reason recorded");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn id_both_enabled_and_disabled_fails_load() {
+        let dir = full_dir(
+            r#"
+[[disabled]]
+id = "s1"
+reason = "contradiction test"
+"#,
+            &[],
+        );
+        let err = format!("{}", Config::load(&dir).unwrap_err());
+        assert!(
+            err.contains("both enabled and disabled") && err.contains("s1"),
+            "{err}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

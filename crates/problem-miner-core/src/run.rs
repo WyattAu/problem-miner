@@ -10,7 +10,7 @@
 //! state. A run that finds nothing is a no-op success, not an error.
 
 use crate::compliance::{host_of, Decision, Policy, RateLimiter, SystemClock};
-use crate::config::{Config, Source, SourceClass};
+use crate::config::{Config, Source, SourceClass, SourceKind};
 use crate::digest::{self, DigestInput};
 use crate::error::Result;
 use crate::grade::{self, GradeRow};
@@ -223,10 +223,16 @@ async fn run_source(
             return Ok(format!("{}: DENIED ({reason})", source.id));
         }
 
-        // robots.txt gate (TTL-cached per host).
-        if let Decision::Deny(reason) = policy.robots_check(&paged_url, crawl, fetcher).await? {
-            record_skip(index, report, &source.id, &paged_url, &reason);
-            return Ok(format!("{}: SKIP ({reason})", source.id));
+        // robots.txt gate (TTL-cached per host). API-class sources
+        // skip it: robots.txt governs crawlers, not clients of a
+        // documented public read API (2026-12-24 resolution; see
+        // config::SourceKind). Every other REQ-5 gate above and below
+        // this block still runs.
+        if source.kind == SourceKind::Scrape {
+            if let Decision::Deny(reason) = policy.robots_check(&paged_url, crawl, fetcher).await? {
+                record_skip(index, report, &source.id, &paged_url, &reason);
+                return Ok(format!("{}: SKIP ({reason})", source.id));
+            }
         }
 
         // Per-domain rate limit (REQ-5): hard floor 2s, config may raise.
@@ -454,6 +460,7 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+    use crate::compliance::Clock;
     use crate::config::Tier;
     use std::collections::BTreeMap;
 
@@ -729,6 +736,222 @@ regex = "we (built|maintain) (it|our) in.house"
             "unchanged content never re-digests"
         );
         assert_eq!(index2.findings.len(), 1, "no duplicate digests");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── API-kind sources (REQ-5 tuning, 2026-12-24): robots.txt governs
+    //    crawlers, not documented public read APIs. The robots gate is
+    //    bypassed ONLY; deny-list, public-data-only, and rate limits
+    //    stay enforced. ──
+
+    /// Config dir with one `kind = "api"` source plus rubric files;
+    /// returns the dir (caller removes it).
+    fn api_config_dir(deny_hosts: &str) -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "pm-api-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("config/rubric")).unwrap();
+        let sources = r#"
+[[sources]]
+id = "api-acme"
+class = "complaint-thread"
+company = "Acme"
+url = "https://hn.algolia.com/api/v1/search_by_date?query=acme&hitsPerPage=10"
+format = "hn_search"
+kind = "api"
+
+[ratelimits]
+default = 2.0
+
+[ratelimits.hosts]
+"hn.algolia.com" = 2.0
+
+[[disabled]]
+id = "reddit-old"
+reason = "403 unauthenticated; no v1 format"
+"#
+        .to_string();
+        std::fs::write(dir.join("config/sources.toml"), sources).unwrap();
+        std::fs::write(dir.join("config/deny.toml"), deny_hosts).unwrap();
+        std::fs::write(dir.join("config/estate-fit.toml"), "").unwrap();
+        let rub = r#"
+risk_value = 0.2
+risk_note = "public ToS-compliant source"
+
+[[patterns]]
+id = "in-house"
+label = "in-house tooling gap"
+tier = "strong"
+regex = "we (built|maintain) (it|our) in.house"
+"#;
+        for c in ["complaint-thread", "job-posting", "public-tracker"] {
+            std::fs::write(dir.join(format!("config/rubric/{c}.toml")), rub).unwrap();
+        }
+        dir
+    }
+
+    #[tokio::test]
+    async fn api_kind_fetches_without_robots_txt_and_still_finds() {
+        // The v1 failure mode, offline: no robots.txt exists for the
+        // API host (MockFetcher 404s it), yet an api-kind source must
+        // fetch, parse, and find — robots never consulted, not even
+        // attempted (2026-12-24 resolution).
+        let dir = api_config_dir("deny_hosts = []");
+        let hn = r#"{"hits": [
+          {"objectID": "77", "story_title": "Acme thread", "comment_text": "We built our in-house billing stack and it eats a week per month."}
+        ]}"#;
+        let body_url = "https://hn.algolia.com/api/v1/search_by_date?query=acme&hitsPerPage=10";
+        let robots_url = "https://hn.algolia.com/robots.txt";
+        let fetcher = scrape::MockFetcher::new(BTreeMap::from([(body_url.into(), hn.into())]));
+
+        let opts = RunOpts {
+            cap: 40,
+            dry_run: false,
+            config_dir: dir.join("config"),
+            state_dir: dir.join("state"),
+            intel_dir: dir.join("intel"),
+            page_budget: 1,
+        };
+        let cfg = Config::load(&opts.config_dir).unwrap();
+        assert_eq!(cfg.sources[0].kind, crate::config::SourceKind::Api);
+        assert_eq!(cfg.disabled.len(), 1, "disabled list rides along");
+        let (mut crawl, mut index) = load_state(&opts.state_dir).unwrap();
+        let limiter = RateLimiter::new();
+        let clock = SystemClock;
+        let policy = Policy {
+            deny_hosts: &cfg.deny.deny_hosts,
+            limits: &cfg.ratelimits,
+            clock: &clock,
+        };
+        let mut report = RunReport::default();
+        let outcome = run_source(
+            &cfg.sources[0],
+            &cfg,
+            &policy,
+            &limiter,
+            &fetcher,
+            &mut crawl,
+            &mut index,
+            &mut report,
+            &opts,
+            &ids::today(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.findings_new, 1, "api-kind mines: {outcome}");
+        assert!(
+            fetcher.last_headers(robots_url).is_none(),
+            "robots.txt must not even be fetched for api-kind"
+        );
+        assert!(crawl.robots.is_empty(), "no robots state cached");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn api_kind_still_enforces_deny_list() {
+        // REQ-5 oracle: the api-kind robots bypass does NOT bypass the
+        // hard deny-list — a denied host is never fetched.
+        let dir = api_config_dir("deny_hosts = [\"hn.algolia.com\"]");
+        let body_url = "https://hn.algolia.com/api/v1/search_by_date?query=acme&hitsPerPage=10";
+        let fetcher = scrape::MockFetcher::new(BTreeMap::from([(
+            body_url.into(),
+            r#"{"hits": []}"#.into(),
+        )]));
+        let opts = RunOpts {
+            cap: 40,
+            dry_run: false,
+            config_dir: dir.join("config"),
+            state_dir: dir.join("state"),
+            intel_dir: dir.join("intel"),
+            page_budget: 1,
+        };
+        let cfg = Config::load(&opts.config_dir).unwrap();
+        let (mut crawl, mut index) = load_state(&opts.state_dir).unwrap();
+        let limiter = RateLimiter::new();
+        let clock = SystemClock;
+        let policy = Policy {
+            deny_hosts: &cfg.deny.deny_hosts,
+            limits: &cfg.ratelimits,
+            clock: &clock,
+        };
+        let mut report = RunReport::default();
+        let outcome = run_source(
+            &cfg.sources[0],
+            &cfg,
+            &policy,
+            &limiter,
+            &fetcher,
+            &mut crawl,
+            &mut index,
+            &mut report,
+            &opts,
+            &ids::today(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            outcome.contains("DENIED") && outcome.contains("hard deny-list"),
+            "{outcome}"
+        );
+        assert_eq!(report.findings_new, 0);
+        assert!(
+            fetcher.last_headers(body_url).is_none(),
+            "denied host is never fetched, api-kind or not"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn api_kind_still_passes_through_rate_limit_gate() {
+        // REQ-5 oracle: api-kind goes through the same ≥2s spacing
+        // gate — the limiter records the host during the run.
+        let dir = api_config_dir("deny_hosts = []");
+        let body_url = "https://hn.algolia.com/api/v1/search_by_date?query=acme&hitsPerPage=10";
+        let fetcher = scrape::MockFetcher::new(BTreeMap::from([(
+            body_url.into(),
+            r#"{"hits": []}"#.into(),
+        )]));
+        let opts = RunOpts {
+            cap: 40,
+            dry_run: false,
+            config_dir: dir.join("config"),
+            state_dir: dir.join("state"),
+            intel_dir: dir.join("intel"),
+            page_budget: 1,
+        };
+        let cfg = Config::load(&opts.config_dir).unwrap();
+        let (mut crawl, mut index) = load_state(&opts.state_dir).unwrap();
+        let limiter = RateLimiter::new();
+        let clock = SystemClock;
+        let policy = Policy {
+            deny_hosts: &cfg.deny.deny_hosts,
+            limits: &cfg.ratelimits,
+            clock: &clock,
+        };
+        let mut report = RunReport::default();
+        let _ = run_source(
+            &cfg.sources[0],
+            &cfg,
+            &policy,
+            &limiter,
+            &fetcher,
+            &mut crawl,
+            &mut index,
+            &mut report,
+            &opts,
+            &ids::today(),
+        )
+        .await;
+        assert!(
+            limiter
+                .secs_since_last("hn.algolia.com", clock.now())
+                .is_some(),
+            "api-kind fetch still went through the rate-limit gate"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -85,12 +85,26 @@ impl Fetcher for FetchKitFetcher {
         for (key, value) in headers {
             request = request.header(key, value);
         }
-        let response = request.send().await?;
+        let response = request.send().await.map_err(normalize_fetch_error)?;
         let status = response.status();
         if !status.is_success() {
             return Err(ScrapeError::HttpStatus(status.as_u16()));
         }
         Ok(response.text().await.map_err(fetch_kit::FetchError::from)?)
+    }
+}
+
+/// Re-wrap a transport error: fetch-kit surfaces every non-success
+/// status as [`fetch_kit::FetchError::StatusCode`], but the compliance
+/// policy branches on the numeric status (404/410 robots = no
+/// restrictions; 401/403 = public-data-only skip-and-record), so those
+/// become [`ScrapeError::HttpStatus`]. Genuine transport failures (DNS,
+/// TLS, timeout, 5xx posture mid-flight) stay [`ScrapeError::Fetch`] —
+/// unknown posture, which is exactly what fail-closed means (REQ-5).
+fn normalize_fetch_error(err: fetch_kit::FetchError) -> ScrapeError {
+    match err {
+        fetch_kit::FetchError::StatusCode { status, .. } => ScrapeError::HttpStatus(status),
+        other => ScrapeError::Fetch(other),
     }
 }
 
@@ -516,5 +530,34 @@ mod tests {
         );
         assert_eq!(posting_company(""), None);
         assert_eq!(posting_company(" | nothing"), None);
+    }
+
+    #[test]
+    fn fetch_kit_status_errors_normalize_to_http_status() {
+        // fetch-kit surfaces every non-success status as
+        // FetchError::StatusCode; the compliance policy branches on the
+        // numeric status (404/410 robots = no restrictions; 401/403 =
+        // public-data-only skip), so it must re-map — production used
+        // to lose the status inside a generic Fetch error, which made
+        // every 404 look like an unknown posture (the 2026-12-24
+        // all-17-skip bug).
+        for status in [404u16, 410, 401, 403, 429, 500, 503] {
+            let err = normalize_fetch_error(fetch_kit::FetchError::StatusCode {
+                status,
+                body: "x".into(),
+            });
+            assert!(
+                matches!(err, ScrapeError::HttpStatus(s) if s == status),
+                "{status}"
+            );
+        }
+        // Genuine transport failures stay Fetch — unknown posture,
+        // which is what fail-closed keys off.
+        for err in [
+            fetch_kit::FetchError::Network("dns".into()),
+            fetch_kit::FetchError::CircuitOpen,
+        ] {
+            assert!(matches!(normalize_fetch_error(err), ScrapeError::Fetch(_)));
+        }
     }
 }

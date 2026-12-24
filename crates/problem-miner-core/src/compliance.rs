@@ -102,6 +102,17 @@ impl RateLimiter {
             g.insert(host.to_string(), now);
         }
     }
+
+    /// Seconds since `host` was last recorded (`None` = never fetched).
+    /// Test/introspection accessor — proves a path went through the
+    /// rate-limit gate without sleeping in tests.
+    #[must_use]
+    pub fn secs_since_last(&self, host: &str, now: Instant) -> Option<f64> {
+        self.last
+            .lock()
+            .ok()
+            .and_then(|g| g.get(host).map(|t| now.duration_since(*t).as_secs_f64()))
+    }
 }
 
 /// Extract the host (lowercased) from an https URL; `None` for anything
