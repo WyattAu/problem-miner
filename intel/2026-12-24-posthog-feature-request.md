@@ -2,11 +2,11 @@
 evidence: 0.5
 time_to_money: 0.5
 risk: 0.2
-pointer: https://github.com/PostHog/posthog/issues/14796
+pointer: https://github.com/PostHog/posthog/issues/9535
 class: public-tracker
 company: PostHog
 fetched: 2026-12-24
-finding: pm-6be5dda692358da8
+finding: pm-ec3ac4fdfab85cb5
 ---
 
 # PostHog — feature request cluster
@@ -22,7 +22,7 @@ finding: pm-6be5dda692358da8
 ## Signal
 > ## Is your feature request related to a problem?
 
-PostHog's public-tracker at issue #14796 “Feature flags based on events (or behavioral cohorts)” matches the `feature-request` problem pattern (feature request cluster).
+PostHog's public-tracker at issue #9535 “Ability to delete a group instance” matches the `feature-request` problem pattern (feature request cluster).
 The quoted sentence is verbatim source text — quote-or-reject (REQ-2): digests without a resolvable verbatim quote are dropped, never guessed.
 No estate mapping is declared yet — default time_to_money 0.5; declare one in config/estate-fit.toml when it exists.
 
@@ -30,4 +30,4 @@ No estate mapping is declared yet — default time_to_money 0.5; declare one in 
 _not mapped — operator review_.
 
 ## Pointer
-https://github.com/PostHog/posthog/issues/14796 (fetched 2026-12-24)
+https://github.com/PostHog/posthog/issues/9535 (fetched 2026-12-24)

@@ -2,11 +2,11 @@
 evidence: 0.5
 time_to_money: 0.5
 risk: 0.2
-pointer: https://github.com/getsentry/sentry/issues/18904
+pointer: https://github.com/getsentry/sentry/issues/65723
 class: public-tracker
 company: Sentry
 fetched: 2026-12-24
-finding: pm-f7769381d2c1595a
+finding: pm-fdf9c40f4e713309
 ---
 
 # Sentry — feature request cluster
@@ -20,9 +20,9 @@ finding: pm-f7769381d2c1595a
 | company | Sentry |
 
 ## Signal
-> Feature request: Default rate limit for projects
+> It would be great if we could create alerts and filter the events by team.
 
-Sentry's public-tracker at issue #18904 “Feature request: Default rate limit for projects” matches the `feature-request` problem pattern (feature request cluster).
+Sentry's public-tracker at issue #65723 “Fix metric alert event filter query error message” matches the `feature-request` problem pattern (feature request cluster).
 The quoted sentence is verbatim source text — quote-or-reject (REQ-2): digests without a resolvable verbatim quote are dropped, never guessed.
 No estate mapping is declared yet — default time_to_money 0.5; declare one in config/estate-fit.toml when it exists.
 
@@ -30,4 +30,4 @@ No estate mapping is declared yet — default time_to_money 0.5; declare one in 
 _not mapped — operator review_.
 
 ## Pointer
-https://github.com/getsentry/sentry/issues/18904 (fetched 2026-12-24)
+https://github.com/getsentry/sentry/issues/65723 (fetched 2026-12-24)

@@ -2,11 +2,11 @@
 evidence: 0.5
 time_to_money: 0.5
 risk: 0.2
-pointer: https://github.com/getsentry/sentry/issues/101582
+pointer: https://github.com/getsentry/sentry/issues/55745
 class: public-tracker
 company: Sentry
 fetched: 2026-12-24
-finding: pm-fadb2f0084859bf8
+finding: pm-b9760de0376e81b5
 ---
 
 # Sentry — manual workaround described
@@ -20,9 +20,9 @@ finding: pm-fadb2f0084859bf8
 | company | Sentry |
 
 ## Signal
-> The workaround at the moment, in extreme cases, is to delete the entire project in Sentry.
+> This creates a lot of extra work for our on-call engineers because they've to manually resolve each Issue Alert triggered by Sentry even though the issue's volume has gone down below the threshold it got triggered for.
 
-Sentry's public-tracker at issue #101582 “Add option to delete logs” matches the `manual-workaround` problem pattern (manual workaround described).
+Sentry's public-tracker at issue #55745 “Add PagerDuty auto resolution for Issue Alerts” matches the `manual-workaround` problem pattern (manual workaround described).
 The quoted sentence is verbatim source text — quote-or-reject (REQ-2): digests without a resolvable verbatim quote are dropped, never guessed.
 No estate mapping is declared yet — default time_to_money 0.5; declare one in config/estate-fit.toml when it exists.
 
@@ -30,4 +30,4 @@ No estate mapping is declared yet — default time_to_money 0.5; declare one in 
 _not mapped — operator review_.
 
 ## Pointer
-https://github.com/getsentry/sentry/issues/101582 (fetched 2026-12-24)
+https://github.com/getsentry/sentry/issues/55745 (fetched 2026-12-24)
