@@ -1,0 +1,734 @@
+//! The run pipeline (REQ-5 fetch discipline, REQ-7 resumable state,
+//! REQ-8 cap and dry-run, REQ-9 idempotent ids).
+//!
+//! Per run: load config + state → for each source (sorted by id,
+//! deterministic): policy check (deny, robots), rate-limit spacing,
+//! fetch, parse, rubric quote-or-reject, content-hash change
+//! detection → findings into the index → corroborate → select the
+//! top-N (`--cap`, default 40) un-digested findings by (evidence desc,
+//! fetched-date desc) → write digests atomically into `intel/` → save
+//! state. A run that finds nothing is a no-op success, not an error.
+
+use crate::compliance::{host_of, Decision, Policy, RateLimiter, SystemClock};
+use crate::config::{Config, Source, SourceClass};
+use crate::digest::{self, DigestInput};
+use crate::error::Result;
+use crate::grade::{self, GradeRow};
+use crate::ids;
+use crate::rubric;
+use crate::scrape::{self, Candidate, Fetcher};
+use crate::state::{self, CrawlState, Cursor, Finding, FindingStatus, FindingsIndex, SkipRecord};
+use std::path::{Path, PathBuf};
+
+/// Run options.
+#[derive(Debug, Clone)]
+pub struct RunOpts {
+    /// Top-N un-digested findings to digest this run (REQ-8; default 40).
+    pub cap: usize,
+    /// Print the planned top-N from the index without fetching or
+    /// writing (REQ-8 oracle).
+    pub dry_run: bool,
+    /// Config directory (`config/`).
+    pub config_dir: PathBuf,
+    /// State directory (`state/`).
+    pub state_dir: PathBuf,
+    /// Digest output directory (`intel/`).
+    pub intel_dir: PathBuf,
+    /// Max pages fetched per source per run (bounds runtime).
+    pub page_budget: u32,
+}
+
+impl Default for RunOpts {
+    fn default() -> Self {
+        Self {
+            cap: 40,
+            dry_run: false,
+            config_dir: PathBuf::from("config"),
+            state_dir: PathBuf::from("state"),
+            intel_dir: PathBuf::from("intel"),
+            page_budget: 2,
+        }
+    }
+}
+
+/// What one run did (one status line per source, need-radar intel.rs style).
+#[derive(Debug, Default)]
+pub struct RunReport {
+    /// `source: status` lines in deterministic order.
+    pub lines: Vec<String>,
+    /// Findings added this run.
+    pub findings_new: usize,
+    /// Policy skips recorded this run.
+    pub skips: usize,
+    /// Digests written this run (filenames).
+    pub digests: Vec<String>,
+    /// True when `--dry-run`.
+    pub dry_run: bool,
+}
+
+/// Load-or-default state files (REQ-7: loud starts).
+fn load_state(state_dir: &Path) -> Result<(CrawlState, FindingsIndex)> {
+    let crawl =
+        state::load_crawl(&state_dir.join("problemminer.crawl-state.v1.json"))?.unwrap_or_default();
+    let index = state::load_index(&state_dir.join("problemminer.findings-index.v1.json"))?
+        .unwrap_or_default();
+    Ok((crawl, index))
+}
+
+/// Run the pipeline.
+///
+/// # Errors
+///
+/// Config failures, wrong-kind state files, and I/O failures abort the
+/// run; per-source fetch failures are recorded skips, never aborts.
+pub async fn run(opts: &RunOpts) -> Result<RunReport> {
+    let cfg = Config::load(&opts.config_dir)?;
+    let (mut crawl, mut index) = load_state(&opts.state_dir)?;
+
+    let limiter = RateLimiter::new();
+    let clock = SystemClock;
+    let policy = Policy {
+        deny_hosts: &cfg.deny.deny_hosts,
+        limits: &cfg.ratelimits,
+        clock: &clock,
+    };
+
+    let mut report = RunReport {
+        dry_run: opts.dry_run,
+        ..RunReport::default()
+    };
+
+    if opts.dry_run {
+        // Planned top-N from the index; no fetch, no write (REQ-8).
+        let picks = select_top_n(&index, opts.cap);
+        report.lines.push(format!(
+            "dry-run: {} un-digested candidates, top-{} planned:",
+            picks.len(),
+            opts.cap.min(picks.len())
+        ));
+        for (finding, row) in &picks {
+            report.lines.push(format!(
+                "  {} {} {} {}",
+                row.value(),
+                finding.fetched_on,
+                finding.id,
+                finding.company_slug.clone() + "/" + &finding.problem_slug
+            ));
+        }
+        return Ok(report);
+    }
+
+    let fetcher = scrape::FetchKitFetcher::new();
+    let today = ids::today();
+
+    for source in sorted_sources(&cfg) {
+        let line = run_source(
+            source,
+            &cfg,
+            &policy,
+            &limiter,
+            &fetcher,
+            &mut crawl,
+            &mut index,
+            &mut report,
+            opts,
+            &today,
+        )
+        .await?;
+        report.lines.push(line);
+    }
+
+    // Digest selection + emission (REQ-8 cap).
+    let picks = select_top_n(&index, opts.cap);
+    std::fs::create_dir_all(&opts.intel_dir)
+        .map_err(|e| crate::error::Error::Io(format!("{}: {e}", opts.intel_dir.display())))?;
+    for (finding, row) in picks {
+        let matched = rubric::Matched {
+            pattern_id: finding.pattern_id.clone(),
+            label: finding.problem_label.clone(),
+            tier: finding.tier,
+            quote: finding.quote.clone(),
+        };
+        let rub = cfg.rubric(finding.class);
+        let fit = cfg.fit_for(&finding.pattern_id);
+        let input = DigestInput {
+            finding: &finding,
+            matched: &matched,
+            row,
+            estate_fit: fit,
+            risk_value: grade::risk(rub),
+            risk_note: rub.risk_note.clone(),
+        };
+        let rendered = digest::render(&input);
+        digest::lint(&rendered.content)?;
+        let path = opts.intel_dir.join(&rendered.filename);
+        write_atomic(&path, &rendered.content)?;
+        if let Some(stored) = index.findings.get_mut(&finding.id) {
+            stored.status = FindingStatus::Digested;
+            stored.digest_file = Some(rendered.filename.clone());
+        }
+        report.digests.push(rendered.filename.clone());
+        report.lines.push(format!("digest: {}", rendered.filename));
+    }
+
+    state::save_crawl(
+        &opts.state_dir.join("problemminer.crawl-state.v1.json"),
+        &crawl,
+    )?;
+    state::save_index(
+        &opts.state_dir.join("problemminer.findings-index.v1.json"),
+        &index,
+    )?;
+    Ok(report)
+}
+
+/// Sources sorted by id — deterministic run order.
+fn sorted_sources(cfg: &Config) -> Vec<&Source> {
+    let mut sources: Vec<&Source> = cfg.sources.iter().collect();
+    sources.sort_by(|a, b| a.id.cmp(&b.id));
+    sources
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_source(
+    source: &Source,
+    cfg: &Config,
+    policy: &Policy<'_>,
+    limiter: &RateLimiter,
+    fetcher: &dyn Fetcher,
+    crawl: &mut CrawlState,
+    index: &mut FindingsIndex,
+    report: &mut RunReport,
+    opts: &RunOpts,
+    today: &str,
+) -> Result<String> {
+    // Deny-by-default policy gate (checked before any fetch, robots
+    // included).
+    match policy.check(&source.url)? {
+        Decision::Allow => {}
+        Decision::Deny(reason) => {
+            record_skip(index, report, &source.id, &source.url, &reason);
+            return Ok(format!("{}: DENIED ({reason})", source.id));
+        }
+    }
+
+    // Pagination cursor: resume where the last run stopped (REQ-7).
+    let mut page = crawl.cursors.get(&source.id).map(|c| c.page).unwrap_or(1);
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut pages_done = 0;
+    while pages_done < opts.page_budget.max(1) && pages_done < source.max_pages.max(1) {
+        let paged_url = paginated(&source.url, page);
+        if let Decision::Deny(reason) = policy.check(&paged_url)? {
+            record_skip(index, report, &source.id, &paged_url, &reason);
+            return Ok(format!("{}: DENIED ({reason})", source.id));
+        }
+
+        // robots.txt gate (TTL-cached per host).
+        if let Decision::Deny(reason) = policy.robots_check(&paged_url, crawl, fetcher).await? {
+            record_skip(index, report, &source.id, &paged_url, &reason);
+            return Ok(format!("{}: SKIP ({reason})", source.id));
+        }
+
+        // Per-domain rate limit (REQ-5): hard floor 2s, config may raise.
+        if let Some(host) = host_of(&paged_url) {
+            policy.respect_rate_limit(&host, limiter).await?;
+        }
+
+        let body = match fetcher.fetch_text(&paged_url, &[]).await {
+            Ok(b) => b,
+            Err(crate::scrape::ScrapeError::HttpStatus(status @ (401 | 403))) => {
+                // Public-data-only: a 401/403 is "skip and record",
+                // never "retry harder" (REQ-5).
+                let reason = format!("http {status} — public-data-only: skip and record");
+                record_skip(index, report, &source.id, &paged_url, &reason);
+                return Ok(format!("{}: SKIP ({reason})", source.id));
+            }
+            Err(crate::scrape::ScrapeError::HttpStatus(status)) => {
+                record_skip(
+                    index,
+                    report,
+                    &source.id,
+                    &paged_url,
+                    &format!("http {status}"),
+                );
+                return Ok(format!("{}: SKIP (http {status})", source.id));
+            }
+            Err(e) => {
+                record_skip(
+                    index,
+                    report,
+                    &source.id,
+                    &paged_url,
+                    &format!("fetch failed: {e}"),
+                );
+                return Ok(format!("{}: SKIP ({e})", source.id));
+            }
+        };
+
+        let parsed = scrape::parse_body(source.format, &body, &source.company, today)
+            .map_err(|e| crate::error::Error::Parse(source.id.clone(), e.to_string()))?;
+        let before = candidates.len();
+        candidates.extend(parsed);
+        let on_page = candidates.len() - before;
+
+        // Exhausted this source's pagination → clear the cursor so the
+        // next run starts fresh; otherwise persist it for resume.
+        if on_page == 0 || page >= 20 {
+            crawl.cursors.remove(&source.id);
+            break;
+        }
+        page += 1;
+        pages_done += 1;
+        crawl.cursors.insert(
+            source.id.clone(),
+            Cursor {
+                page,
+                updated_at: ids::now_rfc3339(),
+            },
+        );
+    }
+
+    // Rubric quote-or-reject + change detection → findings.
+    let rub = cfg.rubric(source.class);
+    let total = candidates.len();
+    let mut new = 0usize;
+    for candidate in candidates {
+        let hash = ids::content_hash(candidate.body.as_bytes());
+        if crawl.seen.get(&candidate.url).is_some_and(|h| *h == hash) {
+            continue; // unchanged content never re-digests (REQ-7)
+        }
+        let Some(matched) = rubric::evaluate(&candidate.body, rub) else {
+            crawl.seen.insert(candidate.url, hash); // seen, no signal
+            continue;
+        };
+        let id = ids::short_id(&[
+            source.class.as_str(),
+            &candidate.url,
+            &format!(
+                "{}-{}",
+                ids::slug(&candidate.company),
+                ids::slug(&matched.pattern_id)
+            ),
+        ]);
+        if index.findings.contains_key(&id) {
+            continue; // idempotent re-runs (REQ-9)
+        }
+        let company_slug = ids::slug(&candidate.company);
+        index.findings.insert(
+            id.clone(),
+            Finding {
+                id,
+                class: source.class,
+                source_id: source.id.clone(),
+                company: candidate.company,
+                company_slug,
+                problem_slug: ids::slug(&matched.pattern_id),
+                problem_label: matched.label,
+                url: candidate.url.clone(),
+                anchor: candidate.anchor,
+                quote: matched.quote,
+                pattern_id: matched.pattern_id,
+                tier: matched.tier,
+                fetched_on: candidate.fetched_on,
+                status: FindingStatus::Candidate,
+                digest_file: None,
+                corroborated: false,
+                first_seen: ids::now_rfc3339(),
+                contacts: crate::handoff::extract_contacts(&candidate.body),
+            },
+        );
+        new += 1;
+        crawl.seen.insert(candidate.url, hash);
+    }
+    report.findings_new += new;
+
+    Ok(format!(
+        "{}: {total} candidates, {new} new findings (class {})",
+        source.id,
+        source.class.as_str()
+    ))
+}
+
+/// Append `page` to a URL that supports it (HN Algolia and GitHub both
+/// take `&page=N`; sources use fixed per_page in their config URLs).
+#[must_use]
+fn paginated(url: &str, page: u64) -> String {
+    if page <= 1 {
+        return url.to_string();
+    }
+    if url.contains('?') {
+        format!("{url}&page={page}")
+    } else {
+        format!("{url}?page={page}")
+    }
+}
+
+fn record_skip(
+    index: &mut FindingsIndex,
+    report: &mut RunReport,
+    source_id: &str,
+    target: &str,
+    reason: &str,
+) {
+    index
+        .skips
+        .entry(source_id.to_string())
+        .or_default()
+        .push(SkipRecord {
+            source_id: source_id.to_string(),
+            target: target.to_string(),
+            reason: reason.to_string(),
+            at: ids::now_rfc3339(),
+        });
+    report.skips += 1;
+}
+
+/// Select the top-N un-digested findings by (evidence desc,
+/// fetched-date desc), with corroboration applied (REQ-3/REQ-8).
+/// Returns (finding, graded row) pairs in selection order.
+#[must_use]
+pub fn select_top_n(index: &FindingsIndex, cap: usize) -> Vec<(Finding, GradeRow)> {
+    // Corroboration: group by (company_slug, problem_slug); ≥2 distinct
+    // classes → step the best base row up one row, capped at 0.9
+    // (REQ-3); guesses never step (they are never in the index).
+    let mut groups: std::collections::BTreeMap<(String, String), Vec<(String, SourceClass)>> =
+        std::collections::BTreeMap::new();
+    for f in index.findings.values() {
+        groups
+            .entry((f.company_slug.clone(), f.problem_slug.clone()))
+            .or_default()
+            .push((f.id.clone(), f.class));
+    }
+    let corroborated: std::collections::BTreeMap<String, bool> = groups
+        .into_values()
+        .flat_map(|members| {
+            let mut classes: Vec<SourceClass> = members.iter().map(|(_, c)| *c).collect();
+            classes.sort();
+            classes.dedup();
+            let yes = classes.len() >= 2;
+            members.into_iter().map(move |(id, _)| (id, yes))
+        })
+        .collect();
+
+    let mut rows: Vec<(Finding, GradeRow)> = index
+        .findings
+        .values()
+        .filter(|f| f.status == FindingStatus::Candidate)
+        .map(|f| {
+            let row = grade::base_row(f.class, f.tier);
+            let cor = corroborated.get(&f.id).copied().unwrap_or(false);
+            let graded = grade::corroborate(&[row], usize::from(cor) + 1);
+            let mut f2 = f.clone();
+            f2.corroborated = cor;
+            (f2, graded)
+        })
+        .collect();
+    // (evidence desc, fetched-date desc, id asc) — total order, deterministic.
+    rows.sort_by(|a, b| {
+        b.1.value()
+            .partial_cmp(&a.1.value())
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.0.fetched_on.cmp(&a.0.fetched_on))
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    rows.truncate(cap);
+    rows
+}
+
+/// tmp + rename write (digests are artifacts, not state — no envelope,
+/// mirroring need-radar's intel.rs write_digest).
+fn write_atomic(path: &Path, content: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| crate::error::Error::Io(format!("{}: {e}", parent.display())))?;
+    }
+    let tmp = path.with_extension("md.tmp");
+    std::fs::write(&tmp, content)
+        .map_err(|e| crate::error::Error::Io(format!("{}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, path)
+        .map_err(|e| crate::error::Error::Io(format!("{}: {e}", path.display())))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use crate::config::Tier;
+    use std::collections::BTreeMap;
+
+    fn finding(
+        id: &str,
+        class: SourceClass,
+        company: &str,
+        problem: &str,
+        fetched: &str,
+    ) -> Finding {
+        Finding {
+            id: id.into(),
+            class,
+            source_id: "s".into(),
+            company: company.into(),
+            company_slug: ids::slug(company),
+            problem_slug: ids::slug(problem),
+            problem_label: problem.into(),
+            url: format!("https://example.com/{id}"),
+            anchor: "a".into(),
+            quote: "we maintain our in-house stack painfully".into(),
+            pattern_id: ids::slug(problem),
+            tier: Tier::Strong,
+            fetched_on: fetched.into(),
+            status: FindingStatus::Candidate,
+            digest_file: None,
+            corroborated: false,
+            first_seen: "2026-12-24T00:00:00Z".into(),
+            contacts: vec![],
+        }
+    }
+
+    #[test]
+    fn cap_enforced_with_deterministic_order() {
+        // REQ-8 oracle: top-N selection by (evidence desc, fetched desc).
+        let mut index = FindingsIndex::default();
+        // complaint strong = 0.6; tracker strong = 0.6; job = 0.7.
+        index.findings.insert(
+            "a".into(),
+            finding(
+                "a",
+                SourceClass::ComplaintThread,
+                "Acme",
+                "gap",
+                "2026-12-24",
+            ),
+        );
+        index.findings.insert(
+            "b".into(),
+            finding("b", SourceClass::JobPosting, "Bolt", "gap", "2026-12-23"),
+        );
+        index.findings.insert(
+            "c".into(),
+            finding("c", SourceClass::PublicTracker, "Acme", "gap", "2026-12-24"),
+        );
+        // digested finding is never selected
+        let mut d = finding("d", SourceClass::JobPosting, "Dyne", "gap", "2026-12-25");
+        d.status = FindingStatus::Digested;
+        index.findings.insert("d".into(), d);
+
+        let picks = select_top_n(&index, 2);
+        assert_eq!(picks.len(), 2, "cap enforced");
+        // a and c corroborate (acme/gap from 2 classes) → 0.6 → 0.7.
+        // Order: evidence desc ties at 0.7 (a, c corroborated; b alone
+        // 0.7); fetched desc puts the 12-24 pair first; a vs c tie
+        // breaks by id asc.
+        assert_eq!(picks[0].0.id, "a");
+        assert!(picks[0].0.corroborated);
+        assert_eq!(picks[0].1, GradeRow::JobPosting);
+        assert_eq!(picks[1].0.id, "c");
+        assert!(picks[1].0.corroborated);
+        // b (12-23) and d (digested) stay out of the cap-2 window.
+        assert!(picks.iter().all(|(f, _)| f.id != "b" && f.id != "d"));
+    }
+
+    #[test]
+    fn corroboration_steps_one_row_up_in_selection() {
+        let mut index = FindingsIndex::default();
+        index.findings.insert(
+            "j".into(),
+            finding("j", SourceClass::JobPosting, "Acme", "gap", "2026-12-24"),
+        );
+        index.findings.insert(
+            "k".into(),
+            finding(
+                "k",
+                SourceClass::ComplaintThread,
+                "Acme",
+                "gap",
+                "2026-12-24",
+            ),
+        );
+        index.findings.insert(
+            "t".into(),
+            finding("t", SourceClass::PublicTracker, "Acme", "gap", "2026-12-24"),
+        );
+        let picks = select_top_n(&index, 10);
+        for (f, row) in picks {
+            assert!(f.corroborated);
+            // Every base row steps up exactly once (job 0.7 → 0.8,
+            // complaint/tracker 0.6 → 0.7; the 0.9 cap binds only from
+            // an 0.8 base, covered in grade:: tests).
+            let expected = grade::base_row(f.class, f.tier).stepped_up();
+            assert_eq!(row, expected, "{} base → stepped", f.id);
+        }
+    }
+
+    #[test]
+    fn empty_run_is_a_no_op_success() {
+        // REQ-8: a run that finds nothing is a no-op exit 0.
+        let index = FindingsIndex::default();
+        let picks = select_top_n(&index, 40);
+        assert!(picks.is_empty());
+    }
+
+    #[test]
+    fn pagination_appends_page_param() {
+        assert_eq!(paginated("https://x/api?a=1", 1), "https://x/api?a=1");
+        assert_eq!(
+            paginated("https://x/api?a=1", 2),
+            "https://x/api?a=1&page=2"
+        );
+        assert_eq!(paginated("https://x/api", 3), "https://x/api?page=3");
+    }
+
+    #[test]
+    fn offline_pipeline_over_mock_fetcher_writes_and_resumes() {
+        // Full pipeline on fixtures, zero live HTTP: run twice — the
+        // second run must not produce duplicate digests (REQ-7/REQ-9).
+        let dir = std::env::temp_dir().join(format!("pm-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("config/rubric")).unwrap();
+        let sources = r#"
+[[sources]]
+id = "hn-pain"
+class = "complaint-thread"
+company = "Acme"
+url = "https://hn.algolia.com/api/v1/search_by_date?query=acme&hitsPerPage=10"
+format = "hn_search"
+
+[ratelimits]
+default = 2.0
+
+[ratelimits.hosts]
+"hn.algolia.com" = 2.0
+"#;
+        std::fs::write(dir.join("config/sources.toml"), sources).unwrap();
+        std::fs::write(dir.join("config/deny.toml"), "deny_hosts = []").unwrap();
+        std::fs::write(dir.join("config/estate-fit.toml"), "").unwrap();
+        let rub = r#"
+risk_value = 0.2
+risk_note = "public ToS-compliant source"
+
+[[patterns]]
+id = "in-house"
+label = "in-house tooling gap"
+tier = "strong"
+regex = "we (built|maintain) (it|our) in.house"
+"#;
+        for c in ["complaint-thread", "job-posting", "public-tracker"] {
+            std::fs::write(dir.join(format!("config/rubric/{c}.toml")), rub).unwrap();
+        }
+        let hn = r#"{"hits": [
+          {"objectID": "77", "story_title": "Acme thread", "comment_text": "We built our in-house billing stack and it eats a week per month."}
+        ]}"#;
+        let robots = "# fake\nUser-agent: *\nAllow: /\n";
+        let mut pages: BTreeMap<String, String> = BTreeMap::new();
+        pages.insert(
+            "https://hn.algolia.com/api/v1/search_by_date?query=acme&hitsPerPage=10".into(),
+            hn.into(),
+        );
+        pages.insert("https://hn.algolia.com/robots.txt".into(), robots.into());
+        let fetcher = scrape::MockFetcher::new(pages);
+
+        let opts = RunOpts {
+            cap: 40,
+            dry_run: false,
+            config_dir: dir.join("config"),
+            state_dir: dir.join("state"),
+            intel_dir: dir.join("intel"),
+            page_budget: 1,
+        };
+
+        // Drive the pipeline manually with the MockFetcher (run() wires
+        // the real fetcher; the orchestration under test is identical).
+        let cfg = Config::load(&opts.config_dir).unwrap();
+        let (mut crawl, mut index) = load_state(&opts.state_dir).unwrap();
+        let limiter = RateLimiter::new();
+        let clock = SystemClock;
+        let policy = Policy {
+            deny_hosts: &cfg.deny.deny_hosts,
+            limits: &cfg.ratelimits,
+            clock: &clock,
+        };
+        let mut report = RunReport::default();
+        let today = ids::today();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for source in sorted_sources(&cfg) {
+                let _ = run_source(
+                    source,
+                    &cfg,
+                    &policy,
+                    &limiter,
+                    &fetcher,
+                    &mut crawl,
+                    &mut index,
+                    &mut report,
+                    &opts,
+                    &today,
+                )
+                .await;
+            }
+        });
+        assert_eq!(report.findings_new, 1, "one quote-or-reject hit");
+        let picks = select_top_n(&index, opts.cap);
+        assert_eq!(picks.len(), 1);
+        std::fs::create_dir_all(&opts.intel_dir).unwrap();
+        let matched = rubric::Matched {
+            pattern_id: picks[0].0.pattern_id.clone(),
+            label: picks[0].0.problem_label.clone(),
+            tier: picks[0].0.tier,
+            quote: picks[0].0.quote.clone(),
+        };
+        let rub_cfg = cfg.rubric(picks[0].0.class);
+        let input = DigestInput {
+            finding: &picks[0].0,
+            matched: &matched,
+            row: picks[0].1,
+            estate_fit: None,
+            risk_value: grade::risk(rub_cfg),
+            risk_note: rub_cfg.risk_note.clone(),
+        };
+        let rendered = digest::render(&input);
+        digest::lint(&rendered.content).unwrap();
+        write_atomic(&opts.intel_dir.join(&rendered.filename), &rendered.content).unwrap();
+        assert!(opts.intel_dir.join(&rendered.filename).exists());
+
+        // Resume: persist state as the first run would, reload it, and
+        // re-run over the same fixture — no new findings, no dupes
+        // (REQ-7 crash-resume + REQ-9 idempotent ids).
+        state::save_crawl(
+            &opts.state_dir.join("problemminer.crawl-state.v1.json"),
+            &crawl,
+        )
+        .unwrap();
+        state::save_index(
+            &opts.state_dir.join("problemminer.findings-index.v1.json"),
+            &index,
+        )
+        .unwrap();
+        let (mut crawl2, mut index2) = load_state(&opts.state_dir).unwrap();
+        assert_eq!(index2.findings.len(), 1);
+        let mut report2 = RunReport::default();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for source in sorted_sources(&cfg) {
+                let _ = run_source(
+                    source,
+                    &cfg,
+                    &policy,
+                    &limiter,
+                    &fetcher,
+                    &mut crawl2,
+                    &mut index2,
+                    &mut report2,
+                    &opts,
+                    &today,
+                )
+                .await;
+            }
+        });
+        assert_eq!(
+            report2.findings_new, 0,
+            "unchanged content never re-digests"
+        );
+        assert_eq!(index2.findings.len(), 1, "no duplicate digests");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

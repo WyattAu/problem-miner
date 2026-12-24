@@ -1,0 +1,25 @@
+# Rubric for the complaint-thread class (REQ-2). `strong` = a company
+# person names a concrete replacement gap (tool/workflow tried, what
+# failed) → the 0.6 row (operator RESOLVED 2026-12-24); `base` = pain
+# stated without a named replacement → 0.5.
+
+risk_value = 0.2
+risk_note = "public ToS-compliant source"
+
+[[patterns]]
+id = "replacement-gap"
+label = "replacement gap named"
+tier = "strong"
+regex = 'we (tried|switched (from|to)|migrated (off|from|to))'
+
+[[patterns]]
+id = "built-in-house"
+label = "built in-house"
+tier = "strong"
+regex = '(we|our team) (built|maintain|maintained|run) (it |our |the )?(in-house|in house|internally|from scratch)'
+
+[[patterns]]
+id = "pain-stated"
+label = "pain stated"
+tier = "base"
+regex = '(so painful|is a nightmare|is a pain|waste(s)? (a|so much) (day|week|time))'

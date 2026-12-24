@@ -1,0 +1,30 @@
+# Rubric for the public-tracker class (REQ-2): recurring support/FAQ
+# clusters, feature requests, unanswered "how do I" issues. `strong`
+# (concrete replacement gap) → 0.6; `base` → 0.5.
+
+risk_value = 0.2
+risk_note = "public ToS-compliant source"
+
+[[patterns]]
+id = "replacing-with"
+label = "replacement gap named"
+tier = "strong"
+regex = 'we (currently|previously) (use|used|tried) .{0,40}(but|instead|switched)'
+
+[[patterns]]
+id = "how-do-i"
+label = "unanswered how-do-I"
+tier = "base"
+regex = 'how (do|can) (i|we)'
+
+[[patterns]]
+id = "feature-request"
+label = "feature request cluster"
+tier = "base"
+regex = '(feature request|it would be great if|please add support)'
+
+[[patterns]]
+id = "manual-workaround"
+label = "manual workaround described"
+tier = "base"
+regex = '(workaround|manually|by hand)'

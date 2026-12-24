@@ -1,0 +1,14 @@
+# Hard deny-list (REQ-5): overrides ANY entry in sources.toml — a host
+# here is unreachable, full stop (ToS-forbidden domains land here).
+# Matching is exact host or subdomain-of.
+
+deny_hosts = [
+  "linkedin.com",
+  "facebook.com",
+  "glassdoor.com",
+  "indeed.com",
+  "x.com",
+  "twitter.com",
+  "medium.com",
+  "substack.com",
+]

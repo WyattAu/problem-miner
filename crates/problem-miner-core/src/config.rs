@@ -1,0 +1,545 @@
+//! Config load (REQ-1, REQ-5): `config/sources.toml`, `config/deny.toml`,
+//! `config/rubric/<class>.toml`, `config/estate-fit.toml`.
+//!
+//! Deny-by-default: only entries in `sources.toml` are reachable; the
+//! hard deny list (`deny.toml`) overrides any entry (checked in
+//! [`crate::compliance`]). v1 knows exactly three source classes; an
+//! unknown class fails the load with a named reason.
+
+use crate::error::{Error, Result};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+/// The two-second hard floor between requests to the same host (REQ-5;
+/// config may raise it, never lower it).
+pub const RATE_FLOOR_SECS: f64 = 2.0;
+
+/// v1 source classes (REQ-1: exactly three; unknown classes rejected at
+/// config load with a named reason).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SourceClass {
+    /// A posting whose substance is building/maintaining internal
+    /// tooling ("build internal tools", "replace spreadsheets/manual
+    /// process", "scalable ETL/pipeline").
+    JobPosting,
+    /// HN/Reddit/forum threads where a *company person* describes pain:
+    /// "we built this in-house", "is there a tool that", workaround
+    /// narratives, switching costs.
+    ComplaintThread,
+    /// Public GitHub/GitLab issue trackers of target companies:
+    /// recurring support/FAQ clusters, `feature-request` labels, "how
+    /// do I" issues with no answer.
+    PublicTracker,
+}
+
+impl SourceClass {
+    /// Kebab-case name used in config, filenames, and state.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceClass::JobPosting => "job-posting",
+            SourceClass::ComplaintThread => "complaint-thread",
+            SourceClass::PublicTracker => "public-tracker",
+        }
+    }
+
+    /// All classes in stable order.
+    pub const ALL: [SourceClass; 3] = [
+        SourceClass::ComplaintThread,
+        SourceClass::JobPosting,
+        SourceClass::PublicTracker,
+    ];
+}
+
+/// How a fetched body is parsed into candidates. Each format is a thin
+/// parser over the same [`crate::scrape::Fetcher`] seam (REQ-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceFormat {
+    /// HN Algolia search endpoint (`search_by_date`): story and comment hits.
+    HnSearch,
+    /// HN Algolia items endpoint (`items/<id>`): a thread and its comments.
+    HnItem,
+    /// GitHub issues list JSON (`/repos/<org>/<repo>/issues`).
+    GhIssues,
+    /// Lever public postings JSON (`api.lever.co/v0/postings/<co>?mode=json`).
+    LeverJobs,
+}
+
+/// One fetch target from `sources.toml`. Anything not listed here is
+/// unreachable (deny-by-default, REQ-5).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Source {
+    /// Stable id used in state, logs, and the run report.
+    pub id: String,
+    /// Which signal class this source belongs to (REQ-1).
+    pub class: SourceClass,
+    /// Company the finding is attributed to. For `job-posting`
+    /// `HnItem` sources parsed per-posting, this is the fallback when
+    /// the posting carries no company line.
+    pub company: String,
+    /// Endpoint URL (public JSON; no auth, REQ-5).
+    pub url: String,
+    /// Body parser to apply.
+    pub format: SourceFormat,
+    /// Pages to walk per run (pagination cursor, REQ-7). Default 1.
+    #[serde(default = "default_max_pages")]
+    pub max_pages: u32,
+}
+
+fn default_max_pages() -> u32 {
+    1
+}
+
+/// Hard deny-list (`config/deny.toml`): overrides any sources.toml
+/// entry; ToS-forbidden domains land here (REQ-5).
+#[derive(Debug, Clone, Deserialize)]
+pub struct DenyConfig {
+    /// Hosts (or parent domains) never fetched, whatever sources.toml says.
+    #[serde(default)]
+    pub deny_hosts: Vec<String>,
+}
+
+/// Per-domain rate limits (REQ-5): the default is the 2s hard floor;
+/// host entries may raise it, never lower it (validated at load).
+#[derive(Debug, Clone, Deserialize)]
+pub struct RateLimits {
+    /// Seconds between requests to any host not named in `hosts`.
+    #[serde(default = "default_rate")]
+    pub default: f64,
+    /// Per-host seconds; every value must be >= 2.0.
+    #[serde(default)]
+    pub hosts: BTreeMap<String, f64>,
+}
+
+fn default_rate() -> f64 {
+    RATE_FLOOR_SECS
+}
+
+/// One rubric pattern from `config/rubric/<class>.toml` (REQ-2:
+/// deterministic keyword/pattern matching, quote-or-reject).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Pattern {
+    /// Stable pattern id — becomes the problem slug and the digest id
+    /// component (REQ-9).
+    pub id: String,
+    /// Human label used in the digest heading and prose.
+    pub label: String,
+    /// `base` = class's base row; `strong` = complaint names a concrete
+    /// replacement gap (the 0.6 row for complaint/tracker classes).
+    pub tier: Tier,
+    /// Regex applied case-insensitively to the candidate body.
+    pub regex: String,
+}
+
+/// Evidence tier a matched pattern contributes (REQ-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier {
+    /// Pain stated without a named replacement (base row).
+    Base,
+    /// A concrete replacement gap: tool/workflow tried, what failed.
+    Strong,
+}
+
+/// Compiled rubric for one source class.
+#[derive(Debug, Clone)]
+pub struct Rubric {
+    /// Per-class risk value (REQ-3's `risk` field; all v1 classes are
+    /// public ToS-compliant sources → 0.2 by config).
+    pub risk_value: f64,
+    /// Risk note recorded in the digest table (REQ-3: the
+    /// ToS/regulatory note per source class).
+    pub risk_note: String,
+    /// Patterns in config order — first match on a candidate wins
+    /// (deterministic).
+    pub patterns: Vec<CompiledPattern>,
+}
+
+/// A pattern with its regex compiled.
+#[derive(Debug, Clone)]
+pub struct CompiledPattern {
+    /// The parsed pattern.
+    pub pattern: Pattern,
+    /// Case-insensitive compiled regex.
+    pub regex: regex::Regex,
+}
+
+/// Estate-fit mapping from `config/estate-fit.toml` (REQ-3:
+/// time_to_money 1.0 when the fix maps onto an existing estate
+/// capability sellable as an S1 artifact).
+#[derive(Debug, Clone, Deserialize)]
+pub struct EstateFit {
+    /// Rubric pattern id this fit answers.
+    pub pattern_id: String,
+    /// Capability sentence for the digest's Estate fit section.
+    pub capability: String,
+    /// `repo/path` pointer per DESIGN.md §1.
+    pub pointer: String,
+}
+
+/// Fully loaded config.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Fetch targets (deny-by-default).
+    pub sources: Vec<Source>,
+    /// Hard deny list.
+    pub deny: DenyConfig,
+    /// Rate limits (floors validated).
+    pub ratelimits: RateLimits,
+    /// Compiled rubric per class (all three files required).
+    pub rubrics: BTreeMap<SourceClass, Rubric>,
+    /// Estate-fit mappings (pattern id → capability).
+    pub fits: Vec<EstateFit>,
+}
+
+impl Config {
+    /// Load every config file from `dir` (`config/`).
+    ///
+    /// # Errors
+    ///
+    /// Named reasons for: unreadable file, unknown source class,
+    /// rate limit below the 2s hard floor, missing rubric file for a
+    /// known class, duplicate pattern ids, or an uncompilable regex.
+    pub fn load(dir: &std::path::Path) -> Result<Self> {
+        let raw = read_toml::<SourcesToml>(&dir.join("sources.toml"))?;
+        if raw.sources.is_empty() {
+            return Err(Error::Config(format!(
+                "{}: no sources configured — deny-by-default means an empty list mines nothing",
+                dir.join("sources.toml").display()
+            )));
+        }
+        let deny = read_toml::<DenyConfig>(&dir.join("deny.toml"))?;
+        let limits_raw = read_toml::<RateLimitsToml>(&dir.join("sources.toml"))?;
+        let ratelimits = limits_raw.ratelimits.unwrap_or_default();
+        validate_limits(&ratelimits)?;
+
+        let mut rubrics = BTreeMap::new();
+        for class in SourceClass::ALL {
+            let file = dir.join("rubric").join(format!("{}.toml", class.as_str()));
+            let raw = read_toml::<RubricToml>(&file)?;
+            let mut patterns = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for p in raw.patterns {
+                if !seen.insert(p.id.clone()) {
+                    return Err(Error::Config(format!(
+                        "{}: duplicate pattern id '{}'",
+                        file.display(),
+                        p.id
+                    )));
+                }
+                let regex = regex::RegexBuilder::new(&p.regex)
+                    .case_insensitive(true)
+                    .build()
+                    .map_err(|e| Error::Regex(p.regex.clone(), e))?;
+                patterns.push(CompiledPattern { pattern: p, regex });
+            }
+            if patterns.is_empty() {
+                return Err(Error::Config(format!(
+                    "{}: no rubric patterns — class can never match",
+                    file.display()
+                )));
+            }
+            rubrics.insert(
+                class,
+                Rubric {
+                    risk_value: raw.risk_value.unwrap_or(0.2),
+                    risk_note: raw
+                        .risk_note
+                        .unwrap_or_else(|| "public ToS-compliant source".into()),
+                    patterns,
+                },
+            );
+        }
+
+        let fits = read_toml::<FitsToml>(&dir.join("estate-fit.toml"))?.fits;
+
+        Ok(Config {
+            sources: raw.sources,
+            deny,
+            ratelimits,
+            rubrics,
+            fits,
+        })
+    }
+
+    /// Estate fit for a pattern id, if mapped.
+    #[must_use]
+    pub fn fit_for(&self, pattern_id: &str) -> Option<&EstateFit> {
+        self.fits.iter().find(|f| f.pattern_id == pattern_id)
+    }
+
+    /// Rubric for a class (always present after a successful load).
+    #[must_use]
+    pub fn rubric(&self, class: SourceClass) -> &Rubric {
+        &self.rubrics[&class]
+    }
+}
+
+fn validate_limits(limits: &RateLimits) -> Result<()> {
+    if limits.default < RATE_FLOOR_SECS {
+        return Err(Error::Config(format!(
+            "default rate limit {}s is below the {}s hard floor (REQ-5: config may raise, never lower)",
+            limits.default, RATE_FLOOR_SECS
+        )));
+    }
+    for (host, secs) in &limits.hosts {
+        if *secs < RATE_FLOOR_SECS {
+            return Err(Error::Config(format!(
+                "rate limit for host '{host}' is {secs}s, below the {RATE_FLOOR_SECS}s hard floor"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn read_toml<T: for<'de> Deserialize<'de>>(path: &std::path::Path) -> Result<T> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
+    toml::from_str(&text).map_err(|e| Error::Config(format!("{}: {e}", path.display())))
+}
+
+#[derive(Deserialize)]
+struct SourcesToml {
+    #[serde(default)]
+    sources: Vec<Source>,
+}
+
+#[derive(Deserialize)]
+struct RateLimitsToml {
+    ratelimits: Option<RateLimits>,
+}
+
+#[derive(Deserialize)]
+struct RubricToml {
+    risk_value: Option<f64>,
+    risk_note: Option<String>,
+    #[serde(default)]
+    patterns: Vec<Pattern>,
+}
+
+#[derive(Deserialize)]
+struct FitsToml {
+    #[serde(default)]
+    fits: Vec<EstateFit>,
+}
+
+impl Default for RateLimits {
+    fn default() -> Self {
+        Self {
+            default: RATE_FLOOR_SECS,
+            hosts: BTreeMap::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+
+    fn minimal_sources(extra: &str) -> String {
+        format!(
+            r#"
+[[sources]]
+id = "s1"
+class = "complaint-thread"
+company = "Acme"
+url = "https://hn.algolia.com/api/v1/search_by_date?query=acme"
+format = "hn_search"
+{extra}
+"#
+        )
+    }
+
+    fn config_dir(files: &[(&str, &str)]) -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "pm-config-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("rubric")).unwrap();
+        for (name, body) in files {
+            let p = dir.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        dir
+    }
+
+    fn rubric_toml(label: &str) -> String {
+        format!(
+            r#"
+risk_value = 0.2
+risk_note = "public ToS-compliant source"
+
+[[patterns]]
+id = "pain"
+label = "{label}"
+tier = "base"
+regex = "we (built|maintain) in.house"
+"#
+        )
+    }
+
+    fn full_dir(extra_sources: &str, extra_files: &[(&str, &str)]) -> std::path::PathBuf {
+        let mut files: Vec<(String, String)> = vec![
+            ("sources.toml".into(), minimal_sources(extra_sources)),
+            (
+                "deny.toml".into(),
+                "deny_hosts = [\"glassdoor.com\"]".into(),
+            ),
+            ("estate-fit.toml".into(), "".into()),
+            (
+                "rubric/job-posting.toml".into(),
+                rubric_toml("internal tooling gap"),
+            ),
+            (
+                "rubric/complaint-thread.toml".into(),
+                rubric_toml("workflow pain"),
+            ),
+            (
+                "rubric/public-tracker.toml".into(),
+                rubric_toml("tracker pain"),
+            ),
+        ];
+        files.extend(
+            extra_files
+                .iter()
+                .map(|(n, b)| (n.to_string(), b.to_string())),
+        );
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_str()))
+            .collect();
+        config_dir(&refs)
+    }
+
+    #[test]
+    fn three_classes_parse_and_load() {
+        let dir = full_dir(
+            r#"
+[[sources]]
+id = "s2"
+class = "job-posting"
+company = "Who Is Hiring"
+url = "https://hn.algolia.com/api/v1/items/1"
+format = "hn_item"
+max_pages = 3
+
+[[sources]]
+id = "s3"
+class = "public-tracker"
+company = "Grafana"
+url = "https://api.github.com/repos/grafana/grafana/issues"
+format = "gh_issues"
+"#,
+            &[],
+        );
+        let cfg = Config::load(&dir).unwrap();
+        assert_eq!(cfg.sources.len(), 3);
+        assert_eq!(cfg.sources[1].class, SourceClass::JobPosting);
+        assert_eq!(cfg.sources[2].class, SourceClass::PublicTracker);
+        assert_eq!(cfg.sources[1].max_pages, 3);
+        for class in SourceClass::ALL {
+            assert_eq!(cfg.rubric(class).patterns.len(), 1);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_class_fails_with_named_reason() {
+        let dir = full_dir(
+            r#"
+[[sources]]
+id = "bad"
+class = "podcast-mention"
+company = "Acme"
+url = "https://example.com/x"
+format = "hn_search"
+"#,
+            &[],
+        );
+        let err = format!("{}", Config::load(&dir).unwrap_err());
+        assert!(
+            err.contains("unknown variant") && err.contains("podcast-mention"),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rate_limit_below_floor_fails_named() {
+        let dir = full_dir("[ratelimits]\ndefault = 1.5", &[]);
+        let err = format!("{}", Config::load(&dir).unwrap_err());
+        assert!(err.contains("hard floor"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_rate_limit_below_floor_fails_named() {
+        let dir = full_dir("[ratelimits.hosts]\n\"api.github.com\" = 1.0", &[]);
+        let err = format!("{}", Config::load(&dir).unwrap_err());
+        assert!(err.contains("api.github.com"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rate_limit_above_floor_ok() {
+        let dir = full_dir("[ratelimits.hosts]\n\"api.github.com\" = 4.0", &[]);
+        let cfg = Config::load(&dir).unwrap();
+        assert_eq!(cfg.ratelimits.hosts["api.github.com"], 4.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_rubric_file_fails_named() {
+        let dir = full_dir(
+            "",
+            &[("rubric/public-tracker.toml", "")], // empty = no patterns
+        );
+        let err = format!("{}", Config::load(&dir).unwrap_err());
+        assert!(err.contains("no rubric patterns"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uncompilable_regex_fails_named() {
+        let dir = full_dir(
+            "",
+            &[(
+                "rubric/job-posting.toml",
+                r#"
+risk_value = 0.2
+
+[[patterns]]
+id = "broken"
+label = "broken"
+tier = "base"
+regex = "internal tool(s"
+"#,
+            )],
+        );
+        let err = format!("{}", Config::load(&dir).unwrap_err());
+        assert!(err.contains("regex"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_sources_fails_named() {
+        let dir = config_dir(&[
+            ("sources.toml", ""),
+            ("deny.toml", "deny_hosts = []"),
+            ("estate-fit.toml", ""),
+            ("rubric/job-posting.toml", "todo"),
+            ("rubric/complaint-thread.toml", "todo"),
+            ("rubric/public-tracker.toml", "todo"),
+        ]);
+        let err = format!("{}", Config::load(&dir).unwrap_err());
+        assert!(err.contains("deny-by-default"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

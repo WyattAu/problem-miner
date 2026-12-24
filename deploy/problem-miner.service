@@ -1,0 +1,14 @@
+# Systemd unit for the problem-miner run (installed into the fleet via
+# dotfiles host_vars → sys-sync; this repo only ships the unit).
+
+[Unit]
+Description=problem-miner: mine company-pain signals into need-radar digests
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/dev/src/github.com/WyattAu/problem-miner
+ExecStart=%h/dev/src/github.com/WyattAu/problem-miner/target/release/problem-miner run --cap 40
+# A run that finds nothing is a no-op success, never an error (REQ-8).
+TimeoutStartSec=30min

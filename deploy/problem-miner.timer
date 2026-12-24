@@ -1,0 +1,14 @@
+# Twice-daily schedule (REQ-8; anything that must happen later goes
+# into a timer, never into intention). Install via dotfiles host_vars.
+
+[Unit]
+Description=problem-miner mining schedule
+
+[Timer]
+OnCalendar=*-*-* 07:30:00
+OnCalendar=*-*-* 19:30:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

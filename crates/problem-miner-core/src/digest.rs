@@ -1,0 +1,483 @@
+//! Digest emission and template lint (REQ-4).
+//!
+//! One signal per file into `intel/`, filename grammar
+//! `YYYY-MM-DD-<company-slug>-<problem-slug>.md` (the stem is the
+//! ingest title, need-radar `ingest.rs:60-63`, so slugs carry the
+//! searchable payload). The file carries:
+//!
+//! 1. a `---` front-matter block with the machine fields need-radar's
+//!    scorer reads (`evidence`, `time_to_money`, `risk` — parsed by
+//!    `factor_meta`, `ingest.rs:199-201` — plus `pointer`, `class`,
+//!    `company`), mirroring need-radar's own intel digest writer;
+//! 2. the SPEC REQ-4 template exactly (heading, field table, Signal /
+//!    Estate fit / Pointer sections).
+//!
+//! Constraints enforced by [`lint`]: fields present, quote present,
+//! body ≤ [`BODY_CAP`] chars (ingest.rs:88 truncates silently at 3000 —
+//! a digest that relies on its tail is wrong by construction), exactly
+//! one `## Signal` section (one company-problem per file).
+
+use crate::error::{Error, Result};
+use crate::grade;
+use crate::rubric::Matched;
+use crate::state::Finding;
+use serde::Deserialize;
+use std::fmt::Write as _;
+
+/// Body char budget (need-radar ingest.rs:88 truncates at 3000).
+pub const BODY_CAP: usize = 3000;
+
+/// The rendered digest: front-matter text, template body, target
+/// filename.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rendered {
+    /// `YYYY-MM-DD-<company-slug>-<problem-slug>.md`.
+    pub filename: String,
+    /// Full file content: front-matter + template.
+    pub content: String,
+    /// Body char count (post-front-matter), for the cap check.
+    pub body_chars: usize,
+}
+
+/// Everything the digest needs, already graded.
+pub struct DigestInput<'a> {
+    /// The finding (company, slugs, url, anchor, quote).
+    pub finding: &'a Finding,
+    /// The rubric match (quote + label + tier).
+    pub matched: &'a Matched,
+    /// Graded ladder row (after corroboration).
+    pub row: grade::GradeRow,
+    /// Estate fit when the pattern maps onto an existing estate
+    /// capability (time_to_money 1.0).
+    pub estate_fit: Option<&'a crate::config::EstateFit>,
+    /// Rubric risk value + note for this class.
+    pub risk_value: f64,
+    /// Risk note (e.g. "public ToS-compliant source").
+    pub risk_note: String,
+}
+
+/// Render the digest file content.
+#[must_use]
+pub fn render(input: &DigestInput) -> Rendered {
+    let f = input.finding;
+    let filename = format!("{}-{}-{}.md", f.fetched_on, f.company_slug, f.problem_slug);
+    let evidence = input.row.value();
+    let ttm = grade::time_to_money(input.estate_fit.is_some());
+    let class = f.class.as_str();
+
+    // Machine front-matter: need-radar's scorer reads evidence /
+    // time_to_money / risk via factor_meta (ingest.rs:199-201) and
+    // pointer via meta (ingest.rs:80-82). Bare numbers only — the
+    // parentheticals live in the visible table below.
+    let mut fm = String::from("---\n");
+    let _ = writeln!(fm, "evidence: {evidence:.1}");
+    let _ = writeln!(fm, "time_to_money: {ttm:.1}");
+    let _ = writeln!(fm, "risk: {:.1}", input.risk_value);
+    let _ = writeln!(fm, "pointer: {}", f.url);
+    let _ = writeln!(fm, "class: {class}");
+    let _ = writeln!(fm, "company: {}", f.company);
+    let _ = writeln!(fm, "fetched: {}", f.fetched_on);
+    let _ = writeln!(fm, "finding: {}", f.id);
+    let _ = writeln!(fm, "---\n");
+
+    // Visible template per SPEC REQ-4, exactly.
+    let mut body = String::new();
+    let _ = writeln!(body, "# {} — {}", f.company, input.matched.label);
+    let _ = writeln!(body);
+    let _ = writeln!(body, "| field | value |");
+    let _ = writeln!(body, "|---|---|");
+    let _ = writeln!(body, "| evidence | {evidence:.1} ({class}) |");
+    let _ = writeln!(body, "| time_to_money | {ttm:.1} |");
+    let _ = writeln!(
+        body,
+        "| risk | {:.1} ({}) |",
+        input.risk_value, input.risk_note
+    );
+    let _ = writeln!(body, "| class | {class} |");
+    let _ = writeln!(body, "| company | {} |", f.company);
+    let _ = writeln!(body);
+    let _ = writeln!(body, "## Signal");
+    let _ = writeln!(body, "> {}", input.matched.quote);
+    let _ = writeln!(body);
+    for line in rationale(input) {
+        let _ = writeln!(body, "{line}");
+    }
+    let _ = writeln!(body);
+    let _ = writeln!(body, "## Estate fit");
+    match input.estate_fit {
+        Some(fit) => {
+            let _ = writeln!(body, "{} (`{}`).", fit.capability, fit.pointer);
+        }
+        None => {
+            let _ = writeln!(body, "_not mapped — operator review_.");
+        }
+    }
+    let _ = writeln!(body);
+    let _ = writeln!(body, "## Pointer");
+    let _ = writeln!(body, "{} (fetched {})", f.url, f.fetched_on);
+
+    let body_chars = body.chars().count();
+    Rendered {
+        filename,
+        content: format!("{fm}{body}"),
+        body_chars,
+    }
+}
+
+/// Deterministic 2-4 sentence rationale: why this is a paying-problem,
+/// not a wish. Structured facts only — no inference beyond the ladder
+/// (ADR-D1: auditable grades).
+#[must_use]
+fn rationale(input: &DigestInput) -> Vec<String> {
+    let f = input.finding;
+    let class = f.class.as_str();
+    let mut out = Vec::new();
+    out.push(format!(
+        "{}'s {} at {} matches the `{}` problem pattern ({}).",
+        f.company, class, f.anchor, f.pattern_id, input.matched.label
+    ));
+    out.push(
+        "The quoted sentence is verbatim source text — quote-or-reject (REQ-2): \
+         digests without a resolvable verbatim quote are dropped, never guessed."
+            .to_string(),
+    );
+    if f.corroborated {
+        out.push(
+            "Corroborated: the same company × problem appears in ≥2 source classes; \
+             the evidence grade stepped one row per DESIGN §4, capped at 0.9."
+                .to_string(),
+        );
+    }
+    match input.estate_fit {
+        Some(fit) => out.push(format!(
+            "An existing estate capability maps onto it (`{}`) — sellable as an S1 \
+             artifact within days, so time_to_money is 1.0.",
+            fit.pointer
+        )),
+        None => out.push(
+            "No estate mapping is declared yet — default time_to_money 0.5; \
+             declare one in config/estate-fit.toml when it exists."
+                .to_string(),
+        ),
+    }
+    out
+}
+
+/// Split a leading `---` front-matter block from the body — the same
+/// algorithm as need-radar's `split_frontmatter` (ingest.rs:172-195),
+/// mirrored locally so lint tests the exact consumer contract.
+#[must_use]
+pub fn split_frontmatter(text: &str) -> (std::collections::BTreeMap<String, String>, String) {
+    let mut meta = std::collections::BTreeMap::new();
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (meta, text.to_string());
+    }
+    let mut body = String::new();
+    let mut in_meta = true;
+    for line in lines {
+        if line.trim() == "---" {
+            in_meta = false;
+            continue;
+        }
+        if in_meta {
+            if let Some((k, v)) = line.split_once(':') {
+                meta.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        } else {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    (meta, body)
+}
+
+/// Parsed factors the scorer would read.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct Factors {
+    /// evidence value (REQ-3).
+    #[allow(dead_code)]
+    pub evidence: Option<f64>,
+    /// time_to_money value (REQ-3).
+    #[allow(dead_code)]
+    pub time_to_money: Option<f64>,
+    /// risk value (REQ-3).
+    #[allow(dead_code)]
+    pub risk: Option<f64>,
+    /// pointer URL (REQ-4).
+    #[allow(dead_code)]
+    pub pointer: Option<String>,
+}
+
+/// Parse the scorer factors the way need-radar's `factor_meta` does
+/// (unparsable → undeclared).
+#[must_use]
+pub fn factors(meta: &std::collections::BTreeMap<String, String>) -> Factors {
+    let get = |k: &str| meta.get(k).and_then(|v| v.trim().parse::<f64>().ok());
+    Factors {
+        evidence: get("evidence"),
+        time_to_money: get("time_to_money"),
+        risk: get("risk"),
+        pointer: meta.get("pointer").cloned(),
+    }
+}
+
+/// Template lint (REQ-4 oracle): fields present and numeric, quote
+/// present, body under the cap, exactly one `## Signal` section
+/// (one-problem rule), Pointer section carries the fetch date.
+///
+/// # Errors
+///
+/// [`Error::DigestLint`] listing every violation found.
+pub fn lint(content: &str) -> Result<()> {
+    let mut problems: Vec<String> = Vec::new();
+    let (meta, body) = split_frontmatter(content);
+    let factors = factors(&meta);
+    for (name, value) in [
+        ("evidence", factors.evidence),
+        ("time_to_money", factors.time_to_money),
+        ("risk", factors.risk),
+    ] {
+        if value.is_none() {
+            problems.push(format!("front-matter '{name}' missing or not numeric"));
+        }
+    }
+    if factors.pointer.as_ref().is_none_or(|p| p.trim().is_empty()) {
+        problems.push("front-matter 'pointer' missing".to_string());
+    }
+    if !body.contains("## Signal") {
+        problems.push("'## Signal' section missing".to_string());
+    }
+    if body.matches("## Signal").count() != 1 {
+        problems.push(format!(
+            "found {} '## Signal' sections — one company-problem per file (REQ-4)",
+            body.matches("## Signal").count()
+        ));
+    }
+    let has_quote = body
+        .lines()
+        .any(|l| l.trim_start().starts_with("> ") && l.trim_start_matches('>').trim().len() > 10);
+    if !has_quote {
+        problems.push("no verbatim quote line ('> …') under Signal".to_string());
+    }
+    if !body.contains("## Estate fit") {
+        problems.push("'## Estate fit' section missing".to_string());
+    }
+    if !body.contains("## Pointer") {
+        problems.push("'## Pointer' section missing".to_string());
+    }
+    if !body.contains("(fetched ") {
+        problems.push("Pointer section lacks '(fetched YYYY-MM-DD)'".to_string());
+    }
+    let chars = body.chars().count();
+    if chars > BODY_CAP {
+        problems.push(format!(
+            "body is {chars} chars, over the {BODY_CAP} cap (ingest.rs:88 truncates silently)"
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::DigestLint(problems.join("; ")))
+    }
+}
+
+/// Parse a digest filename back into (date, company-slug,
+/// problem-slug) — the grammar of REQ-4 (`YYYY-MM-DD-<company>-<problem>`,
+/// with the company slug up to the first dash after the date).
+#[must_use]
+pub fn parse_filename(name: &str) -> Option<(String, String, String)> {
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    let b = stem.as_bytes();
+    if stem.len() < 13 || b[4] != b'-' || b[7] != b'-' || b[10] != b'-' {
+        return None;
+    }
+    let date = &stem[..10];
+    if !date.chars().all(|c| c.is_ascii_digit() || c == '-') {
+        return None;
+    }
+    let rest = &stem[11..];
+    let (company, problem) = rest.split_once('-')?;
+    if company.is_empty() || problem.is_empty() {
+        return None;
+    }
+    Some((date.to_string(), company.to_string(), problem.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use crate::config::{EstateFit, SourceClass, Tier};
+    use crate::ids;
+
+    fn finding() -> Finding {
+        Finding {
+            id: ids::short_id(&["complaint-thread", "https://news.ycombinator.com/item?id=381001", "acme-replacement-gap"]),
+            class: SourceClass::ComplaintThread,
+            source_id: "hn-acme-pain".into(),
+            company: "Acme".into(),
+            company_slug: "acme".into(),
+            problem_slug: "replacement-gap".into(),
+            problem_label: "replacement gap".into(),
+            url: "https://news.ycombinator.com/item?id=381001".into(),
+            anchor: "hn 381001".into(),
+            quote: "We tried Grafana Cloud for alerting but switched back to cron scripts after the pricing change.".into(),
+            pattern_id: "replacement-gap".into(),
+            tier: Tier::Strong,
+            fetched_on: "2026-12-24".into(),
+            status: crate::state::FindingStatus::Candidate,
+            digest_file: None,
+            corroborated: false,
+            first_seen: "2026-12-24T00:00:00Z".into(),
+            contacts: vec![],
+        }
+    }
+
+    fn matched() -> Matched {
+        Matched {
+            pattern_id: "replacement-gap".into(),
+            label: "replacement gap".into(),
+            tier: Tier::Strong,
+            quote: "We tried Grafana Cloud for alerting but switched back to cron scripts after the pricing change.".into(),
+        }
+    }
+
+    fn input<'a>(f: &'a Finding, m: &'a Matched) -> DigestInput<'a> {
+        DigestInput {
+            finding: f,
+            matched: m,
+            row: grade::base_row(f.class, m.tier),
+            estate_fit: None,
+            risk_value: 0.2,
+            risk_note: "public ToS-compliant source".into(),
+        }
+    }
+
+    #[test]
+    fn render_follows_spec_template_exactly() {
+        // REQ-4: heading, field table with the §4 names verbatim,
+        // Signal / Estate fit / Pointer sections, filename grammar.
+        let f = finding();
+        let m = matched();
+        let r = render(&input(&f, &m));
+        assert_eq!(r.filename, "2026-12-24-acme-replacement-gap.md");
+        let body = split_frontmatter(&r.content).1;
+        assert!(body.trim_start().starts_with("# Acme — replacement gap\n"));
+        for row in [
+            "| evidence | 0.6 (complaint-thread) |",
+            "| time_to_money | 0.5 |",
+            "| risk | 0.2 (public ToS-compliant source) |",
+            "| class | complaint-thread |",
+            "| company | Acme |",
+        ] {
+            assert!(body.contains(row), "missing row: {row}");
+        }
+        assert!(body.contains("## Signal"));
+        assert!(body.contains(&format!("> {}", m.quote)));
+        assert!(body.contains("## Estate fit"));
+        assert!(body.contains("## Pointer"));
+        assert!(body.contains("(fetched 2026-12-24)"));
+        assert!(r.body_chars <= BODY_CAP);
+    }
+
+    #[test]
+    fn rendered_digest_round_trips_through_ingest_split() {
+        // Digest-emission-shape oracle: parse the produced digest back
+        // through the (mirrored) ingest splitter; the scorer must read
+        // the declared factors and the title stem must be the filename.
+        let f = finding();
+        let m = matched();
+        let r = render(&input(&f, &m));
+        lint(&r.content).expect("lint passes");
+        let (meta, body) = split_frontmatter(&r.content);
+        let factors = factors(&meta);
+        assert_eq!(factors.evidence, Some(0.6));
+        assert_eq!(factors.time_to_money, Some(0.5));
+        assert_eq!(factors.risk, Some(0.2));
+        assert_eq!(factors.pointer.as_deref(), Some(f.url.as_str()));
+        // Ingest builds the signal title from the file stem.
+        let stem = r.filename.strip_suffix(".md").unwrap();
+        assert_eq!(stem, "2026-12-24-acme-replacement-gap");
+        // One problem, one quote.
+        assert_eq!(body.matches("## Signal").count(), 1);
+    }
+
+    #[test]
+    fn estate_fit_lifts_time_to_money_to_one() {
+        let f = finding();
+        let m = matched();
+        let fit = EstateFit {
+            pattern_id: "replacement-gap".into(),
+            capability: "alerting kit".into(),
+            pointer: "alert-kit".into(),
+        };
+        let mut i = input(&f, &m);
+        i.estate_fit = Some(&fit);
+        let r = render(&i);
+        let body = split_frontmatter(&r.content).1;
+        assert!(body.contains("| time_to_money | 1.0 |"));
+        let (meta, _) = split_frontmatter(&r.content);
+        assert_eq!(factors(&meta).time_to_money, Some(1.0));
+    }
+
+    #[test]
+    fn corroborated_digest_notes_the_step_up() {
+        let mut f = finding();
+        f.corroborated = true;
+        let m = matched();
+        let i = input(&f, &m);
+        let r = render(&i);
+        assert!(r.content.contains("Corroborated:"));
+        assert!(r.content.contains("capped at 0.9"));
+    }
+
+    #[test]
+    fn lint_rejects_missing_fields_and_two_problems() {
+        lint("# X\n## Signal\n> quote here\n").unwrap_err();
+        let good = render(&input(&finding(), &matched())).content;
+        // One-problem rule: a second Signal section fails.
+        let two = format!("{good}\n\n## Signal\n> another problem quote\n");
+        let err = format!("{}", lint(&two).unwrap_err());
+        assert!(err.contains("one company-problem per file"), "{err}");
+        // Missing quote line fails.
+        let no_quote = good.replace(&format!("> {}", matched().quote), "paraphrase");
+        assert!(lint(&no_quote).is_err());
+    }
+
+    #[test]
+    fn lint_rejects_overlong_body() {
+        let f = finding();
+        let m = matched();
+        let mut r = render(&input(&f, &m));
+        // Pad past the cap.
+        let pad = format!("\n\n<!-- {} -->", "x".repeat(3100));
+        r.content.push_str(&pad);
+        r.body_chars += pad.chars().count();
+        let err = format!("{}", lint(&r.content).unwrap_err());
+        assert!(err.contains("over the 3000 cap"), "{err}");
+    }
+
+    #[test]
+    fn split_frontmatter_matches_ingest_semantics() {
+        let (meta, body) = split_frontmatter("---\nevidence: 0.7\npointer: https://x\n---\n\nBODY");
+        assert_eq!(meta.get("evidence").map(String::as_str), Some("0.7"));
+        assert_eq!(meta.get("pointer").map(String::as_str), Some("https://x"));
+        assert!(body.starts_with('\n'));
+        assert!(body.contains("BODY"));
+        // No front-matter → whole text is body.
+        let (meta, body) = split_frontmatter("no fences here");
+        assert!(meta.is_empty());
+        assert_eq!(body, "no fences here");
+    }
+
+    #[test]
+    fn filename_grammar_parses() {
+        let (d, c, p) = parse_filename("2026-12-24-acme-replacement-gap.md").unwrap();
+        assert_eq!(
+            (d.as_str(), c.as_str(), p.as_str()),
+            ("2026-12-24", "acme", "replacement-gap")
+        );
+        assert!(parse_filename("not-a-date").is_none());
+    }
+}

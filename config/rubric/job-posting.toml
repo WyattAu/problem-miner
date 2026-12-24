@@ -1,0 +1,31 @@
+# Rubric for the job-posting class (REQ-2): deterministic
+# keyword/pattern matching, quote-or-reject. `base` tier → the class
+# base row (0.7); `strong` tier on this class also lands at 0.7 (the
+# ladder fixes job postings at 0.7 regardless of gap specificity).
+
+risk_value = 0.2
+risk_note = "public ToS-compliant source"
+
+[[patterns]]
+id = "internal-tooling"
+label = "internal tooling gap"
+tier = "base"
+regex = 'internal tool(s|ing)'
+
+[[patterns]]
+id = "replace-manual-process"
+label = "manual process / spreadsheet replacement"
+tier = "base"
+regex = 'replace (our |the )?(spreadsheets?|manual process)'
+
+[[patterns]]
+id = "scalable-etl"
+label = "scalable ETL / pipeline gap"
+tier = "base"
+regex = 'scalable (ETL|pipeline|data pipeline)'
+
+[[patterns]]
+id = "internal-tools-team"
+label = "internal tools team hire"
+tier = "base"
+regex = 'internal tools (team|engineering)'

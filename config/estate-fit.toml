@@ -1,0 +1,20 @@
+# Estate-fit mappings (REQ-3): time_to_money 1.0 when the fix maps
+# onto an existing estate capability sellable as an S1 artifact within
+# days. Pattern id → capability + repo/path pointer (DESIGN.md §1).
+# Operator-curated; small by design. Unmapped patterns digest with
+# default time_to_money 0.5 and "_not mapped — operator review_".
+
+[[fits]]
+pattern_id = "scalable-etl"
+capability = "sql-kit + uring-kit pipeline (io_uring transport, SQL ingestion path)"
+pointer = "sql-kit, uring-kit"
+
+[[fits]]
+pattern_id = "internal-tooling"
+capability = "estate kit composition (config-kit + fetch-kit + atomic-write-kit as a tooling base)"
+pointer = "fetch-kit, config-kit"
+
+[[fits]]
+pattern_id = "how-do-i"
+capability = "docs-governance / estate-seo answerable docs (a citable how-to closes unanswered how-do-I clusters)"
+pointer = "engineering-standards/docs, estate-seo"

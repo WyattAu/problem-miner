@@ -1,0 +1,170 @@
+# problem-miner source config (REQ-1, REQ-5).
+#
+# Deny-by-default: every fetch target must appear here explicitly;
+# anything not listed is unreachable. The hard deny-list in deny.toml
+# overrides any entry below (ToS-forbidden domains land there, REQ-5).
+#
+# Seed list (operator open question 1, resolved 2026-12-24): a dozen
+# well-known dev-tool companies whose public trackers are
+# scraping-friendly + HN Algolia endpoints (deterministic public JSON,
+# no auth). Reddit is NOT seeded: its public JSON endpoints 403
+# unauthenticated fetches from this network class — the class is fully
+# supported by the code (format + rubric exist), and a reddit source
+# can be uncommented if fetchability changes. That is the v1 defer
+# note, per the construction order.
+
+[ratelimits]
+# Hard floor is 2s per host (REQ-5); values here may raise, never lower.
+default = 2.0
+
+[ratelimits.hosts]
+"api.github.com" = 4.0     # unauthenticated GitHub API: 60 req/h — stay polite
+"hn.algolia.com" = 2.0
+"boards.greenhouse.io" = 3.0
+"api.lever.co" = 3.0
+
+# ── complaint-thread (REQ-1 class 2): HN Algolia, per-company queries ──
+
+[[sources]]
+id = "hn-grafana-pain"
+class = "complaint-thread"
+company = "Grafana"
+url = "https://hn.algolia.com/api/v1/search_by_date?query=grafana%20%22in%20house%22&tags=comment&hitsPerPage=50"
+format = "hn_search"
+
+[[sources]]
+id = "hn-metabase-pain"
+class = "complaint-thread"
+company = "Metabase"
+url = "https://hn.algolia.com/api/v1/search_by_date?query=metabase%20%22we%20tried%22&tags=comment&hitsPerPage=50"
+format = "hn_search"
+
+[[sources]]
+id = "hn-supabase-pain"
+class = "complaint-thread"
+company = "Supabase"
+url = "https://hn.algolia.com/api/v1/search_by_date?query=supabase%20%22switched%22&tags=comment&hitsPerPage=50"
+format = "hn_search"
+
+[[sources]]
+id = "hn-tool-gap-community"
+class = "complaint-thread"
+company = "HN community"
+url = "https://hn.algolia.com/api/v1/search_by_date?query=%22is%20there%20a%20tool%20that%22&tags=story&hitsPerPage=30"
+format = "hn_search"
+
+# ── job-posting (REQ-1 class 1): Ask HN "Who is hiring?" monthly thread
+#    (comments = postings; rubric filters for internal-tooling gaps).
+#    The thread id below is pinned; bump monthly (deterministic v1 —
+#    no discovery crawl).
+
+[[sources]]
+id = "hn-whoishiring-2026-12"
+class = "job-posting"
+company = "whoishiring"
+url = "https://hn.algolia.com/api/v1/items/39757258"
+format = "hn_item"
+
+# ── public-tracker (REQ-1 class 3): public GitHub issue trackers of
+#    the seed companies, recurring clusters first (sort=comments).
+
+[[sources]]
+id = "gh-grafana-issues"
+class = "public-tracker"
+company = "Grafana Labs"
+url = "https://api.github.com/repos/grafana/grafana/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+[[sources]]
+id = "gh-supabase-issues"
+class = "public-tracker"
+company = "Supabase"
+url = "https://api.github.com/repos/supabase/supabase/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+[[sources]]
+id = "gh-posthog-issues"
+class = "public-tracker"
+company = "PostHog"
+url = "https://api.github.com/repos/PostHog/posthog/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+[[sources]]
+id = "gh-sentry-issues"
+class = "public-tracker"
+company = "Sentry"
+url = "https://api.github.com/repos/getsentry/sentry/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+[[sources]]
+id = "gh-mattermost-issues"
+class = "public-tracker"
+company = "Mattermost"
+url = "https://api.github.com/repos/mattermost/mattermost/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+[[sources]]
+id = "gh-ghost-issues"
+class = "public-tracker"
+company = "Ghost"
+url = "https://api.github.com/repos/TryGhost/Ghost/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+[[sources]]
+id = "gh-nextcloud-issues"
+class = "public-tracker"
+company = "Nextcloud"
+url = "https://api.github.com/repos/nextcloud/server/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+[[sources]]
+id = "gh-metabase-issues"
+class = "public-tracker"
+company = "Metabase"
+url = "https://api.github.com/repos/metabase/metabase/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+[[sources]]
+id = "gh-calcom-issues"
+class = "public-tracker"
+company = "Cal.com"
+url = "https://api.github.com/repos/calcom/cal.com/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+[[sources]]
+id = "gh-n8n-issues"
+class = "public-tracker"
+company = "n8n"
+url = "https://api.github.com/repos/n8n-io/n8n/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+[[sources]]
+id = "gh-airbyte-issues"
+class = "public-tracker"
+company = "Airbyte"
+url = "https://api.github.com/repos/airbytehq/airbyte/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+[[sources]]
+id = "gh-element-issues"
+class = "public-tracker"
+company = "Element"
+url = "https://api.github.com/repos/element-hq/element-web/issues?state=open&sort=comments&direction=desc&per_page=30"
+format = "gh_issues"
+
+# ── deferred examples (fetchability/ToS check first; deny.toml is the
+#    override, these are commented out, i.e. unreachable):
+
+# [[sources]]
+# id = "reddit-selfhosted-pain"
+# class = "complaint-thread"
+# company = "r/selfhosted"
+# url = "https://www.reddit.com/r/selfhosted/search.json?q=%22is+there+a+tool%22&restrict_sr=1&limit=30"
+# format = "reddit_json"   # not a v1 format yet — Reddit deferred (403 unauth)
+
+# [[sources]]
+# id = "lever-acme-jobs"
+# class = "job-posting"
+# company = "Acme"
+# url = "https://api.lever.co/v0/postings/acme?mode=json"
+# format = "lever_jobs"
