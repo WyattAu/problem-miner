@@ -2,13 +2,13 @@
 evidence: 0.3
 time_to_money: 0.5
 risk: 0.2
-pointer: https://github.com/mattermost/mattermost/issues/30656
+pointer: https://github.com/mattermost/mattermost/issues/31018
 class: public-tracker
 company: Mattermost
 fetched: 2026-12-25
-finding: pm-1d7dce884ba8fc31
+finding: pm-59a126db04fbc75a
 title: Mattermost — feature request cluster
-source_date: 2025-04-07
+source_date: 2025-05-13
 buyer: vendor-downstream (sufferers are users, not the vendor)
 ---
 
@@ -21,13 +21,13 @@ buyer: vendor-downstream (sufferers are users, not the vendor)
 | risk | 0.2 (public ToS-compliant source) |
 | class | public-tracker |
 | company | Mattermost |
-| source date | 2025-04-07 |
+| source date | 2025-05-13 |
 | buyer | vendor-downstream (sufferers are users, not the vendor) |
 
 ## Signal
 > - [x] This issue is not a feature request.
 
-Mattermost's public-tracker at issue #30656 “[Bug]: Unable to get the channels” matches the `feature-request` problem pattern (feature request cluster).
+Mattermost's public-tracker at issue #31018 “[Bug]: frequent freezes on firefox” matches the `feature-request` problem pattern (feature request cluster).
 The quoted sentence is verbatim source text — quote-or-reject (REQ-2): digests without a resolvable verbatim quote are dropped, never guessed.
 No estate mapping is declared yet — default time_to_money 0.5; declare one in config/estate-fit.toml when it exists.
 
@@ -35,4 +35,4 @@ No estate mapping is declared yet — default time_to_money 0.5; declare one in 
 _not mapped — operator review_.
 
 ## Pointer
-https://github.com/mattermost/mattermost/issues/30656 (fetched 2026-12-25)
+https://github.com/mattermost/mattermost/issues/31018 (fetched 2026-12-25)

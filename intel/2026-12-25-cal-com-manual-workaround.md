@@ -2,13 +2,13 @@
 evidence: 0.2
 time_to_money: 0.5
 risk: 0.2
-pointer: https://github.com/calcom/cal.diy/issues/8904
+pointer: https://github.com/calcom/cal.diy/issues/5779
 class: public-tracker
 company: Cal.com
 fetched: 2026-12-25
-finding: pm-048ef9e4d4d020c2
+finding: pm-64ddbcc87d8317bd
 title: Cal.com — manual workaround described
-source_date: 2023-05-15
+source_date: 2022-11-29
 buyer: vendor-downstream (sufferers are users, not the vendor)
 ---
 
@@ -21,13 +21,13 @@ buyer: vendor-downstream (sufferers are users, not the vendor)
 | risk | 0.2 (public ToS-compliant source) |
 | class | public-tracker |
 | company | Cal.com |
-| source date | 2023-05-15 |
+| source date | 2022-11-29 |
 | buyer | vendor-downstream (sufferers are users, not the vendor) |
 
 ## Signal
-> I was curious if there was a way to manually specify the locale on the booking page?
+> Unfortunately, my own online bookings prevent me to add their mostly quick appointment in my schedule via the booking site, and I'm only able to add them manually via my calendar service of choice.
 
-Cal.com's public-tracker at issue #8904 “User specified local language (i18n)” matches the `manual-workaround` problem pattern (manual workaround described).
+Cal.com's public-tracker at issue #5779 “Option for Overriding own schedule” matches the `manual-workaround` problem pattern (manual workaround described).
 The quoted sentence is verbatim source text — quote-or-reject (REQ-2): digests without a resolvable verbatim quote are dropped, never guessed.
 No estate mapping is declared yet — default time_to_money 0.5; declare one in config/estate-fit.toml when it exists.
 
@@ -35,4 +35,4 @@ No estate mapping is declared yet — default time_to_money 0.5; declare one in 
 _not mapped — operator review_.
 
 ## Pointer
-https://github.com/calcom/cal.diy/issues/8904 (fetched 2026-12-25)
+https://github.com/calcom/cal.diy/issues/5779 (fetched 2026-12-25)
