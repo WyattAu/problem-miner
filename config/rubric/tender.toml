@@ -1,0 +1,51 @@
+# Tender-class rubric (REQ-1 fourth class, 2026-12-26).
+#
+# Every pattern here is a deterministic keyword filter over the
+# published tender description — the OCDS endpoint cannot pre-filter by
+# text or CPV code, so the seed windows carry everything published and
+# this file selects what the miner actually digests. All tiers are
+# "base": a tender always grades the pre-existing GradeRow::Tender
+# (0.8) row regardless of tier (a tender IS the allocation — tier only
+# discriminates inside complaint/tracker classes).
+#
+# Labels carry the "tender: " prefix on purpose: the digest heading and
+# ingest title are "<Authority> — <label>", so the requirement's
+# "<Authority> — tender: <short>" grammar comes from here.
+#
+# Verticals seeded (operator request, 2026-12-26): cleaning/facilities/
+# maintenance (estate-adjacent FM contracts — the most common
+# automation-relevant public buys) and robotics/automation (direct
+# estate-fit language in the notice text). CPV families that map:
+# 90xxxxx (cleaning/environmental services), 50xxxxx (repair and
+# maintenance), 4521xxxx (construction work for buildings — grounds/
+# estate maintenance), 32xxxxx (robotics/automation equipment).
+
+risk_value = 0.2
+risk_note = "public OGL-licensed procurement data (Contracts Finder OCDS API)"
+
+[[patterns]]
+id = "tender-cleaning-services"
+label = "tender: cleaning services"
+tier = "base"
+# Cleaning contracts, with the service-context tokens that keep the
+# match out of incidental words ("cleaning of data" is caught by the
+# robotics/automation pattern below instead).
+regex = "cleaning (services|contract|of|operations|regime|provision|and (hygiene|janitorial))|domestic (cleaning|services)|industrial cleaning"
+
+[[patterns]]
+id = "tender-facilities-management"
+label = "tender: facilities management"
+tier = "base"
+regex = "facilit(y|ies) (management|services|maintenance|cleaning|support)|(total|integrated|hard|soft) facilities? management|fm (services|contract)"
+
+[[patterns]]
+id = "tender-building-maintenance"
+label = "tender: building/grounds maintenance"
+tier = "base"
+regex = "(building|grounds|groundskeeping|estates?|planned|reactive|planned preventive) maintenance|maintenance (of|contract|services|works|and repairs)"
+
+[[patterns]]
+id = "tender-robotics-automation"
+label = "tender: robotics/automation"
+tier = "base"
+regex = "robot(s|ic[s]?)|autonomous (cleaning|maintenance|machine|system)|automation|automated (system|solution|cleaning)|mechanis(ed|ation)"

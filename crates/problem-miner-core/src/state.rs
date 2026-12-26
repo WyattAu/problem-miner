@@ -110,6 +110,13 @@ pub struct Finding {
     /// Feeds the evidence age decay (REQ-3, 2026-12-24).
     #[serde(default)]
     pub source_date: Option<String>,
+    /// The item's own hard close date `YYYY-MM-DD` when the source
+    /// declares one (tender `tenderPeriod.endDate`, 2026-12-26); None
+    /// otherwise. Feeds the expired-skip (parser) and the tender
+    /// time_to_money rule (≤30 days out → 1.0). Additive field with a
+    /// serde default — old index payloads (ver 1) keep loading.
+    #[serde(default)]
+    pub deadline: Option<String>,
     /// Lifecycle stage.
     pub status: FindingStatus,
     /// Digest filename once written.
@@ -341,6 +348,7 @@ mod tests {
             tier: Tier::Strong,
             fetched_on: "2026-12-24".into(),
             source_date: Some("2026-12-01".into()),
+            deadline: None,
             status: FindingStatus::Candidate,
             digest_file: None,
             corroborated: false,

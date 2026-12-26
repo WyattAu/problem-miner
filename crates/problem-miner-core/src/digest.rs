@@ -13,7 +13,9 @@
 //!    `factor_meta`, `ingest.rs:199-201` — plus `pointer`, `class`,
 //!    `company`), mirroring need-radar's own intel digest writer;
 //! 2. the SPEC REQ-4 template exactly (heading, field table, Signal /
-//!    Estate fit / Pointer sections).
+//!    Estate fit / Pointer sections); tender digests additionally carry
+//!    the published close date as a prominent `| deadline |` table row
+//!    (2026-12-26 — an operator can only bid before it).
 //!
 //! Constraints enforced by [`lint`]: fields present, quote present,
 //! body ≤ [`BODY_CAP`] chars (ingest.rs:88 truncates silently at 3000 —
@@ -72,7 +74,17 @@ pub fn render(input: &DigestInput) -> Rendered {
     let filename = format!("{}-{}-{}.md", f.fetched_on, f.company_slug, f.problem_slug);
     // Final calibrated evidence (age × buyer) — see DigestInput docs.
     let evidence = input.evidence_final;
-    let ttm = grade::time_to_money(input.estate_fit.is_some());
+    // time_to_money (REQ-3 + 2026-12-26 tender rule): estate fit lifts
+    // to 1.0 for every class; a tender additionally earns 1.0 when its
+    // *published* close date is within 30 days of the fetch — a fixed
+    // close date means money moves on a schedule. Closeness must be
+    // published, never guessed.
+    let ttm = grade::time_to_money_with_deadline(
+        f.class,
+        input.estate_fit.is_some(),
+        f.deadline.as_deref(),
+        &f.fetched_on,
+    );
     let class = f.class.as_str();
 
     // Machine front-matter: need-radar's scorer reads evidence /
@@ -101,7 +113,10 @@ pub fn render(input: &DigestInput) -> Rendered {
     let _ = writeln!(body);
     let _ = writeln!(body, "| field | value |");
     let _ = writeln!(body, "|---|---|");
-    let _ = writeln!(body, "| evidence | {evidence:.1} ({class}; age×buyer calibrated) |");
+    let _ = writeln!(
+        body,
+        "| evidence | {evidence:.1} ({class}; age×buyer calibrated) |"
+    );
     let _ = writeln!(body, "| time_to_money | {ttm:.1} |");
     let _ = writeln!(
         body,
@@ -112,6 +127,11 @@ pub fn render(input: &DigestInput) -> Rendered {
     let _ = writeln!(body, "| company | {} |", f.company);
     if let Some(sd) = &f.source_date {
         let _ = writeln!(body, "| source date | {sd} |");
+    }
+    // Tender deadline is decision-grade (2026-12-26): an operator can
+    // only bid before it — show it prominently in the table.
+    if let Some(d) = &f.deadline {
+        let _ = writeln!(body, "| deadline | {d} |");
     }
     let _ = writeln!(body, "| buyer | {} |", input.buyer_note);
     let _ = writeln!(body);
@@ -160,6 +180,18 @@ fn rationale(input: &DigestInput) -> Vec<String> {
          digests without a resolvable verbatim quote are dropped, never guessed."
             .to_string(),
     );
+    if f.class == crate::config::SourceClass::Tender {
+        // 2026-12-26 tender facts: the quote comes from the published
+        // notice; the buyer is the procuring authority with the budget
+        // already allocated; the close date governs time_to_money.
+        out.push(
+            "This is a published UK public-procurement tender (Contracts Finder) — \
+             money already allocated by the authority itself, evidence row 0.8. \
+             time_to_money follows the published close date: within 30 days → 1.0, \
+             further out → 0.5; expired tenders are never digested."
+                .to_string(),
+        );
+    }
     if f.corroborated {
         out.push(
             "Corroborated: the same company × problem appears in ≥2 source classes; \
@@ -349,6 +381,7 @@ mod tests {
             tier: Tier::Strong,
             fetched_on: "2026-12-24".into(),
             source_date: None,
+            deadline: None,
             status: crate::state::FindingStatus::Candidate,
             digest_file: None,
             corroborated: false,
@@ -459,6 +492,60 @@ mod tests {
         let r = render(&i);
         assert!(r.content.contains("Corroborated:"));
         assert!(r.content.contains("capped at 0.9"));
+    }
+
+    #[test]
+    fn tender_digest_carries_deadline_and_close_date_ttm() {
+        // 2026-12-26 tender digest conformance: title "<Authority> —
+        // tender: <short>", deadline prominent in the table, ttm 1.0
+        // when the close date is ≤30 days out (0.5 beyond), buyer = the
+        // procuring authority, evidence row 0.8 (tender).
+        let mut f = finding();
+        f.class = SourceClass::Tender;
+        f.company = "NCFE".into();
+        f.company_slug = "ncfe".into();
+        f.problem_slug = "tender-robotics-automation".into();
+        f.problem_label = "tender: robotics/automation in assessment".into();
+        f.deadline = Some("2027-01-08".into()); // 13 days after fetched_on 2026-12-26
+        f.fetched_on = "2026-12-26".into();
+        f.source_date = Some("2026-12-20".into());
+        let mut m = matched();
+        m.label = f.problem_label.clone();
+        m.quote =
+            "The platform requires robotic process automation for assessment marking workflows."
+                .into();
+        f.quote = m.quote.clone();
+        let mut i = input(&f, &m);
+        i.row = grade::GradeRow::Tender;
+        i.evidence_final = 0.8;
+        i.buyer_note = grade::buyer_label(grade::buyer_scope(SourceClass::Tender)).to_string();
+        let r = render(&i);
+        let body = split_frontmatter(&r.content).1;
+        let (meta, _) = split_frontmatter(&r.content);
+        // Title grammar: "<Authority> — tender: <short>".
+        assert!(body.contains("# NCFE — tender: robotics/automation in assessment"));
+        assert!(meta.get("title").is_some_and(|t| t.contains("tender:")));
+        // Deadline row, prominent.
+        assert!(body.contains("| deadline | 2027-01-08 |"));
+        // ttm 1.0: close date 13 days out; evidence 0.8.
+        assert!(body.contains("| time_to_money | 1.0 |"));
+        assert_eq!(factors(&meta).time_to_money, Some(1.0));
+        assert!(body.contains("| evidence | 0.8 (tender;"));
+        assert!(body.contains("the procuring authority itself"));
+        // Tender rationale sentence documents the ttm rule.
+        assert!(r.content.contains("money already allocated"));
+        assert!(r.content.contains("within 30 days"));
+        // The tender row set renders as a well-formed template.
+        lint(&r.content).expect("tender digest passes lint");
+
+        // Same tender closing >30 days out → ttm 0.5, deadline still shown.
+        f.deadline = Some("2027-02-28".into());
+        let i2 = input(&f, &m);
+        let r2 = render(&i2);
+        let (meta2, body2) = split_frontmatter(&r2.content);
+        assert!(body2.contains("| deadline | 2027-02-28 |"));
+        assert_eq!(factors(&meta2).time_to_money, Some(0.5));
+        lint(&r2.content).expect("far-out tender digest passes lint");
     }
 
     #[test]

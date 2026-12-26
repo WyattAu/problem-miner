@@ -180,6 +180,11 @@ pub struct Candidate {
     /// source format does not declare one (Lever epoch — v1 leaves it
     /// unknown and grading applies the conservative unknown-age factor).
     pub source_date: Option<String>,
+    /// Item's own hard close/deadline date `YYYY-MM-DD` when the source
+    /// declares one (tender `tenderPeriod.endDate`); None otherwise.
+    /// Feeds the expired-skip and the tender time_to_money rule
+    /// (2026-12-26). Additive field — old fixtures parse as None.
+    pub deadline: Option<String>,
 }
 
 /// Parse one fetched body into candidates (pure; transport-free).
@@ -202,6 +207,7 @@ pub fn parse_body(
         SourceFormat::HnItem => parse_hn_item(&json, fetched_on),
         SourceFormat::GhIssues => parse_gh_issues(&json, company, fetched_on),
         SourceFormat::LeverJobs => parse_lever_jobs(&json, company, fetched_on),
+        SourceFormat::CfsOcdsSearch => parse_cfs_ocds(&json, company, fetched_on),
     }
 }
 
@@ -255,6 +261,7 @@ fn parse_hn_search(
                 .get("created_at")
                 .and_then(Value::as_str)
                 .map(|d| d.get(..10).unwrap_or(d).to_string()),
+            deadline: None,
         });
     }
     Ok(out)
@@ -299,6 +306,7 @@ fn parse_hn_item(json: &Value, fetched_on: &str) -> Result<Vec<Candidate>, Scrap
                 .get("created_at")
                 .and_then(Value::as_str)
                 .map(|d| d.get(..10).unwrap_or(d).to_string()),
+            deadline: None,
         });
     }
     Ok(out)
@@ -362,6 +370,7 @@ fn parse_gh_issues(
                 .get("created_at")
                 .and_then(Value::as_str)
                 .map(|d| d.get(..10).unwrap_or(d).to_string()),
+            deadline: None,
         });
     }
     Ok(out)
@@ -419,9 +428,148 @@ fn parse_lever_jobs(
             // Lever declares createdAt as epoch-ms; left unknown in v1 —
             // grading applies the conservative unknown-age factor.
             source_date: None,
+            deadline: None,
         });
     }
     Ok(out)
+}
+
+/// Contracts Finder published-notices OCDS search (2026-12-26): the
+/// body is an OCDS 1.1 release package (`releases[]`); each release is
+/// one tender notice.
+///
+/// Field mapping (verified live against the endpoint):
+/// - `company` ← `release.buyer.name` — the published procuring
+///   authority, **never guessed**: a release without a buyer name is
+///   skipped.
+/// - `url` ← the `tenderNotice` document's URL (the public notice
+///   page); releases without one are skipped (no invented pointers).
+/// - `body` ← `tender.description` verbatim (quote = substring of the
+///   fetched description, REQ-2).
+/// - `deadline` ← `tender.tenderPeriod.endDate` (date part).
+///   **Expired tenders are worthless**: a release whose closing date
+///   has passed at fetch time is skipped; a release still in a
+///   non-open status (`cancelled`, `unsuccessful`, `complete`, …) is
+///   skipped too — only `active` tenders can still be answered.
+/// - `source_date` ← `tender.datePublished` (falls back to the
+///   release's own `date`), date part.
+fn parse_cfs_ocds(
+    json: &Value,
+    _company: &str,
+    fetched_on: &str,
+) -> Result<Vec<Candidate>, ScrapeError> {
+    let releases = json
+        .get("releases")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ScrapeError::Json("missing releases[] (not an OCDS package)".into()))?;
+    let mut out = Vec::new();
+    for release in releases {
+        let tender = release.get("tender").ok_or_else(|| {
+            ScrapeError::Json("release without a tender{} (not a tender-stage package)".into())
+        })?;
+        // Only open tenders: cancelled/unsuccessful/complete notices
+        // cannot be answered, so they are not demand signals. Status
+        // absent → keep (OCDS makes status optional; absence is not
+        // evidence of closure).
+        if let Some(status) = tender.get("status").and_then(Value::as_str) {
+            if status != "active" {
+                continue;
+            }
+        }
+        // Expired tenders are worthless (2026-12-26): skip when the
+        // published closing date has passed at fetch time.
+        let deadline = tender
+            .get("tenderPeriod")
+            .and_then(|p| p.get("endDate"))
+            .and_then(Value::as_str)
+            .map(|d| d.get(..10).unwrap_or(d).to_string())
+            .filter(|d| !d.is_empty());
+        if let Some(d) = &deadline {
+            if civil_date(d) < civil_date(fetched_on) {
+                continue;
+            }
+        }
+        let url = tender
+            .get("documents")
+            .and_then(Value::as_array)
+            .and_then(|docs| {
+                docs.iter()
+                    .find(|d| d.get("documentType").and_then(Value::as_str) == Some("tenderNotice"))
+                    .and_then(|d| d.get("url"))
+                    .and_then(Value::as_str)
+            })
+            .filter(|u| !u.is_empty())
+            .map(std::string::ToString::to_string);
+        let Some(url) = url else {
+            continue; // no published notice page → no pointer, never invented
+        };
+        // Buyer = the published contracting authority, never guessed.
+        let Some(company) = release
+            .get("buyer")
+            .and_then(|b| b.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        else {
+            continue;
+        };
+        let description = tender
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if description.trim().is_empty() {
+            continue; // nothing quotable → quote-or-reject before the rubric
+        }
+        let title = tender
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or("untitled tender");
+        let ocid = release.get("ocid").and_then(Value::as_str).unwrap_or("");
+        let tender_id = tender.get("id").and_then(Value::as_str).unwrap_or("");
+        let anchor = if tender_id.is_empty() {
+            format!("tender (ocd {ocid})")
+        } else {
+            format!("tender {tender_id} (ocd {ocid})")
+        };
+        let source_date = tender
+            .get("datePublished")
+            .and_then(Value::as_str)
+            .or_else(|| release.get("date").and_then(Value::as_str))
+            .map(|d| d.get(..10).unwrap_or(d).to_string())
+            .filter(|d| !d.is_empty());
+        out.push(Candidate {
+            url,
+            title: title.to_string(),
+            anchor,
+            company: company.to_string(),
+            body: description.to_string(),
+            fetched_on: fetched_on.to_string(),
+            source_date,
+            deadline,
+        });
+    }
+    Ok(out)
+}
+
+/// `YYYY-MM-DD` → comparable `u32` (`yyyymmdd`; 0 on unparseable input)
+/// so date ordering needs no time library (mirrors grade.rs's civil
+/// arithmetic discipline).
+#[must_use]
+fn civil_date(s: &str) -> u32 {
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() != 3 {
+        return 0;
+    }
+    let (y, m, d) = (
+        parts[0].parse::<u32>().unwrap_or(0),
+        parts[1].parse::<u32>().unwrap_or(0),
+        parts[2].parse::<u32>().unwrap_or(0),
+    );
+    if y == 0 || m == 0 || m > 12 || d == 0 || d > 31 {
+        return 0;
+    }
+    y * 10_000 + m * 100 + d
 }
 
 #[cfg(test)]
@@ -461,6 +609,78 @@ mod tests {
        "hostedUrl": "https://jobs.lever.co/acme/abc"},
       {"name": "HTML-only posting", "description": "<p>build tools</p>", "hostedUrl": "https://jobs.lever.co/acme/def"}
     ]"#;
+
+    /// Real captured shape — Contracts Finder
+    /// `/Published/Notices/OCDS/Search` release package (fetched live
+    /// 2026-12-26, trimmed to two releases + one non-active variant).
+    const CFS_OCDS: &str = r#"{
+  "uri": "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?publishedFrom=2026-12-19T00:00:00&publishedTo=2026-12-26T00:00:00&stages=tender&limit=5",
+  "version": "1.1",
+  "publishedDate": "2026-12-24T03:29:07Z",
+  "publisher": {"name": "Cabinet Office", "scheme": "GB-GOVUK", "uri": "https://www.gov.uk/government/organisations/cabinet-office"},
+  "license": "http://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/",
+  "publicationPolicy": "https://www.gov.uk/government/publications/open-contracting",
+  "releases": [
+    {
+      "ocid": "ocds-b5fd17-833e37c9-87d5-44e9-be49-e58125f39d4d",
+      "id": "ocds-b5fd17-833e37c9-87d5-44e9-be49-e58125f39d4d-ra155102",
+      "date": "2026-12-24T03:29:07Z",
+      "language": "en-GB",
+      "tag": ["tender"],
+      "initiationType": "tender",
+      "buyer": {"id": "GB-SRS-sid4gov.cabinetoffice.gov.uk/kg2DT6UE", "name": "NCFE"},
+      "parties": [{"name": "NCFE", "roles": ["buyer"]}],
+      "tender": {
+        "id": "P87",
+        "title": "P87- Project Fusion: Assessment Platforms",
+        "description": "NCFE is a leading educational charity and awarding organisation.\r\nWe are undertaking Project Fusion, a major business and technology transformation programme.\r\nThe platform requires robotic process automation for assessment marking workflows and cleaning of legacy data pipelines.",
+        "status": "active",
+        "procurementMethod": "open",
+        "datePublished": "2026-12-20T10:15:00Z",
+        "tenderPeriod": {"endDate": "2027-01-08T12:00:00Z"},
+        "classification": {"scheme": "CPV", "id": "48662000", "description": "Information technology services"},
+        "value": {"amount": 5000000, "currency": "GBP"},
+        "documents": [
+          {"id": "1", "documentType": "tenderNotice", "url": "https://www.contractsfinder.service.gov.uk/Notice/8f4a1f47-90d1-4d47-9c05-1dd4f31f2e21", "format": "text/html", "datePublished": "2026-12-20T10:15:00Z"}
+        ]
+      }
+    },
+    {
+      "ocid": "ocds-b5fd17-9f17b0d0-cbd2-4141-b7a5-41671646c6c0",
+      "id": "ocds-b5fd17-9f17b0d0-cbd2-4141-b7a5-41671646c6c0-ra155103",
+      "date": "2026-12-23T09:00:00Z",
+      "buyer": {"id": "GB-LAC", "name": "Priory Primary School"},
+      "tender": {
+        "id": "d297e708-e22a-4772-ab82-21b3b1d5733e",
+        "title": "CA18873 - Priory Primary School",
+        "description": "Priory Primary School is seeking a catering partner who can deliver fresh, nutritious, and appealing meals.",
+        "status": "active",
+        "datePublished": "2026-12-19T08:00:00Z",
+        "tenderPeriod": {"endDate": "2026-12-24T10:00:00Z"},
+        "documents": [
+          {"id": "1", "documentType": "tenderNotice", "url": "https://www.contractsfinder.service.gov.uk/Notice/b5d6201c-09b0-47ae-bf21-c2e04423e879", "format": "text/html"}
+        ]
+      }
+    },
+    {
+      "ocid": "ocds-b5fd17-deadbeef-0000-0000-000000000000",
+      "id": "ocds-b5fd17-deadbeef-ra999999",
+      "date": "2026-12-22T09:00:00Z",
+      "buyer": {"id": "GB-X", "name": "Cancelled Council"},
+      "tender": {
+        "id": "CC-01",
+        "title": "Withdrawn cleaning contract",
+        "description": "The cleaning services contract for corporate offices has been cancelled.",
+        "status": "cancelled",
+        "tenderPeriod": {"endDate": "2027-03-01T10:00:00Z"},
+        "documents": [
+          {"id": "1", "documentType": "tenderNotice", "url": "https://www.contractsfinder.service.gov.uk/Notice/deadbeef", "format": "text/html"}
+        ]
+      }
+    }
+  ],
+  "links": {"next": "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?stages=tender&limit=5&cursor=cHVibGlzaGVkRnJvbT0"}
+}"#;
 
     #[test]
     fn job_posting_fixture_parses_into_opportunity_shape() {
@@ -507,6 +727,108 @@ mod tests {
         let out = parse_body(SourceFormat::LeverJobs, LEVER, "Acme", "2026-12-24").unwrap();
         assert_eq!(out.len(), 1);
         assert!(out[0].body.contains("spreadsheet-driven QA process"));
+    }
+
+    #[test]
+    fn cfs_ocds_parses_tenders_with_buyer_notice_and_deadline() {
+        // 2026-12-26 tender fixture (real captured shape): buyer = the
+        // published procuring authority (never guessed), pointer = the
+        // tenderNotice document URL, body = description verbatim,
+        // deadline/source_date carried as date parts. The cancelled
+        // release must be skipped; the release whose closing date
+        // (2026-12-24) has passed at fetch time (2026-12-26) must be
+        // skipped too — expired tenders are worthless.
+        let out = parse_body(
+            SourceFormat::CfsOcdsSearch,
+            CFS_OCDS,
+            "fallback",
+            "2026-12-26",
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1, "only the active, unexpired tender survives");
+        let t = &out[0];
+        assert_eq!(t.company, "NCFE", "buyer name is the published authority");
+        assert_eq!(
+            t.url,
+            "https://www.contractsfinder.service.gov.uk/Notice/8f4a1f47-90d1-4d47-9c05-1dd4f31f2e21"
+        );
+        assert_eq!(
+            t.anchor,
+            "tender P87 (ocd ocds-b5fd17-833e37c9-87d5-44e9-be49-e58125f39d4d)"
+        );
+        assert_eq!(t.title, "P87- Project Fusion: Assessment Platforms");
+        assert!(
+            t.body.contains("robotic process automation"),
+            "verbatim description"
+        );
+        assert!(
+            t.body.contains("cleaning of legacy data pipelines"),
+            "verbatim description"
+        );
+        assert_eq!(t.deadline.as_deref(), Some("2027-01-08"));
+        assert_eq!(
+            t.source_date.as_deref(),
+            Some("2026-12-20"),
+            "datePublished date part"
+        );
+        assert_eq!(t.fetched_on, "2026-12-26");
+        // Quote discipline: the body is the fetched description verbatim
+        // — any sentence of it is a mechanical substring (REQ-2).
+        assert!(t.body.contains("We are undertaking Project Fusion"));
+    }
+
+    #[test]
+    fn cfs_ocds_expired_tenders_are_skipped() {
+        // Same fixture fetched *after* the second release's closing
+        // date — that release (endDate 2026-12-24T10:00Z) must vanish,
+        // the January one stays.
+        let out = parse_body(SourceFormat::CfsOcdsSearch, CFS_OCDS, "x", "2026-12-25").unwrap();
+        assert_eq!(out.len(), 1, "expired tender skipped at fetch 2026-12-25");
+        assert_eq!(out[0].company, "NCFE");
+        // Fetched before the closing date, both active releases parse.
+        let out = parse_body(SourceFormat::CfsOcdsSearch, CFS_OCDS, "x", "2026-12-23").unwrap();
+        assert_eq!(out.len(), 2, "both open tenders kept");
+        assert_eq!(out[0].deadline.as_deref(), Some("2027-01-08"));
+        assert_eq!(out[1].deadline.as_deref(), Some("2026-12-24"));
+    }
+
+    #[test]
+    fn cfs_ocds_without_buyer_or_notice_url_is_skipped_never_guessed() {
+        // A release with no buyer name and one with no tenderNotice
+        // document must be dropped — buyer and pointer are never
+        // guessed into shape (2026-12-26 discipline).
+        let body = r#"{"releases": [
+          {"ocid": "ocds-b5fd17-1", "tender": {"id": "T1", "title": "no buyer",
+           "description": "cleaning services for civic buildings across the borough.",
+           "status": "active", "tenderPeriod": {"endDate": "2027-02-01T10:00:00Z"}}},
+          {"ocid": "ocds-b5fd17-2", "buyer": {"name": "Borough Council"},
+           "tender": {"id": "T2", "title": "no notice doc",
+           "description": "cleaning services for civic buildings across the borough.",
+           "status": "active", "tenderPeriod": {"endDate": "2027-02-01T10:00:00Z"},
+           "documents": [{"id": "9", "documentType": "xStateNotice", "url": "https://x/9"}]}}
+        ]}"#;
+        let out = parse_body(SourceFormat::CfsOcdsSearch, body, "fallback", "2026-12-26").unwrap();
+        assert!(out.is_empty(), "both skipped, got {out:?}");
+    }
+
+    #[test]
+    fn cfs_ocds_missing_releases_is_a_named_error() {
+        let err = parse_body(
+            SourceFormat::CfsOcdsSearch,
+            r#"{"hits": []}"#,
+            "c",
+            "2026-12-26",
+        )
+        .unwrap_err();
+        assert!(matches!(err, ScrapeError::Json(ref m) if m.contains("releases")));
+    }
+
+    #[test]
+    fn civil_date_orders_calendrically() {
+        assert!(civil_date("2027-01-08") > civil_date("2026-12-31"));
+        assert_eq!(civil_date("2026-12-26"), 2026_1226);
+        assert_eq!(civil_date("not-a-date"), 0);
+        assert_eq!(civil_date("2026-13-40"), 0);
     }
 
     #[test]

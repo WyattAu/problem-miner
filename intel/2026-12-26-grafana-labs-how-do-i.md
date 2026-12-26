@@ -2,13 +2,13 @@
 evidence: 0.2
 time_to_money: 1.0
 risk: 0.2
-pointer: https://github.com/grafana/grafana/issues/75027
+pointer: https://github.com/grafana/grafana/issues/97771
 class: public-tracker
 company: Grafana Labs
 fetched: 2026-12-26
-finding: pm-851628216ec8844d
+finding: pm-7ddcb803c224191b
 title: Grafana Labs — unanswered how-do-I
-source_date: 2023-09-18
+source_date: 2024-12-10
 buyer: vendor-downstream (sufferers are users, not the vendor)
 ---
 
@@ -21,13 +21,13 @@ buyer: vendor-downstream (sufferers are users, not the vendor)
 | risk | 0.2 (public ToS-compliant source) |
 | class | public-tracker |
 | company | Grafana Labs |
-| source date | 2023-09-18 |
+| source date | 2024-12-10 |
 | buyer | vendor-downstream (sufferers are users, not the vendor) |
 
 ## Signal
 > ### How do we reproduce it?
 
-Grafana Labs's public-tracker at issue #75027 “There is no legend template in grafana 10 when sending an alert” matches the `how-do-i` problem pattern (unanswered how-do-I).
+Grafana Labs's public-tracker at issue #97771 “Dashboard  Variables cut / hashed after 50 characters in PromQL query” matches the `how-do-i` problem pattern (unanswered how-do-I).
 The quoted sentence is verbatim source text — quote-or-reject (REQ-2): digests without a resolvable verbatim quote are dropped, never guessed.
 An existing estate capability maps onto it (`engineering-standards/docs, estate-seo`) — sellable as an S1 artifact within days, so time_to_money is 1.0.
 
@@ -35,4 +35,4 @@ An existing estate capability maps onto it (`engineering-standards/docs, estate-
 docs-governance / estate-seo answerable docs (a citable how-to closes unanswered how-do-I clusters) (`engineering-standards/docs, estate-seo`).
 
 ## Pointer
-https://github.com/grafana/grafana/issues/75027 (fetched 2026-12-26)
+https://github.com/grafana/grafana/issues/97771 (fetched 2026-12-26)

@@ -36,6 +36,9 @@ default = 2.0
 "hn.algolia.com" = 2.0
 "boards.greenhouse.io" = 3.0
 "api.lever.co" = 3.0
+"www.contractsfinder.service.gov.uk" = 5.0
+# CFS OCDS API: the docs specify a 5-minute backoff after "too many
+# requests" (403); 5s spacing keeps a run far inside that envelope.
 
 # ── complaint-thread (REQ-1 class 2): HN Algolia, per-company queries ──
 
@@ -183,6 +186,58 @@ class = "public-tracker"
 company = "Element"
 url = "https://api.github.com/repos/element-hq/element-web/issues?state=open&sort=comments&direction=desc&per_page=30"
 format = "gh_issues"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
+
+# ── tender (REQ-1 fourth class, resolved 2026-12-26): UK public
+#    procurement via Contracts Finder's documented public OCDS API
+#    (GET /Published/Notices/OCDS/Search — release packages, OGL
+#    licence, no auth). Verified live 2026-12-26: endpoint returns
+#    OCDS 1.1 releases with buyer.name (the procuring authority),
+#    tender.description (verbatim-quotable), tenderPeriod.endDate
+#    (the close date) and a tenderNotice document URL per notice.
+#    The API filters server-side by publishedFrom/To window and
+#    stage ONLY — there is no text or CPV query parameter — so the
+#    seed "queries" are date windows and the cleaning/facilities/
+#    maintenance + robotics/automation selection happens
+#    deterministically in config/rubric/tender.toml. CPV codes ride
+#    in each release's classification (scheme CPV) and are carried
+#    verbatim in the notice text; FM-relevant families include
+#    90 (cleaning/environmental), 50 (maintenance/repair), 71
+#    (architecture/engineering) — the rubric matches their wording,
+#    not their codes, because the endpoint cannot pre-filter by code.
+#    Find a Tender (find-tender.service.gov.uk) is NOT seeded: its
+#    documented notice-search API (/api/{version}/notice/submission/
+#    search) requires Basic Auth (eSender role) — public-data-only
+#    (REQ-5) forbids it. The apex find-tender host was also
+#    unreachable from this network (TCP timeout, 2026-12-26); CFS
+#    www responses served the verified OCDS payloads.
+#    NOTE: the endpoint paginates by an opaque `cursor` (links.next),
+#    not `page=` — keep max_pages at 1 so a run never requests a
+#    meaningless page-2 (the parser + index dedupe would absorb it,
+#    but the fetch is wasted).
+
+[[sources]]
+id = "cfs-tender-week-50"
+class = "tender"
+company = "Contracts Finder"       # fallback only; the parser uses release.buyer.name
+url = "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?publishedFrom=2026-12-07T00:00:00&publishedTo=2026-12-14T00:00:00&stages=tender&limit=100"
+format = "cfs_ocds_search"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
+
+[[sources]]
+id = "cfs-tender-week-51"
+class = "tender"
+company = "Contracts Finder"
+url = "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?publishedFrom=2026-12-14T00:00:00&publishedTo=2026-12-21T00:00:00&stages=tender&limit=100"
+format = "cfs_ocds_search"
+kind = "api"            # documented public read API: robots gate bypassed only (see header)
+
+[[sources]]
+id = "cfs-tender-week-52"
+class = "tender"
+company = "Contracts Finder"
+url = "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?publishedFrom=2026-12-21T00:00:00&publishedTo=2026-12-28T00:00:00&stages=tender&limit=100"
+format = "cfs_ocds_search"
 kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 # ── explicitly disabled targets (REQ-5: a disablement is a recorded

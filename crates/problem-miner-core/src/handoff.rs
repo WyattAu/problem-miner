@@ -293,6 +293,7 @@ mod tests {
             company: "Acme".into(),
             company_slug: "acme".into(),
             source_date: None,
+            deadline: None,
             problem_slug: "support-cluster".into(),
             problem_label: "support cluster".into(),
             url: "https://github.com/acme/widget/issues/1".into(),

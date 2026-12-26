@@ -140,8 +140,53 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
 
     // Digest selection + emission (REQ-8 cap).
     let picks = select_top_n(&index, opts.cap, &today);
-    std::fs::create_dir_all(&opts.intel_dir)
-        .map_err(|e| crate::error::Error::Io(format!("{}: {e}", opts.intel_dir.display())))?;
+    emit_digests(opts, &cfg, &mut index, picks, &mut report)?;
+
+    state::save_crawl(
+        &opts.state_dir.join("problemminer.crawl-state.v1.json"),
+        &crawl,
+    )?;
+    state::save_index(
+        &opts.state_dir.join("problemminer.findings-index.v1.json"),
+        &index,
+    )?;
+    Ok(report)
+}
+
+/// Write the selected digests into `intel/` (REQ-4, REQ-8) and mark
+/// the findings digested in the index.
+///
+/// # Errors
+///
+/// Template lint failures and I/O errors abort (the run's fetch phase
+/// has already succeeded; state is saved by the caller only on total
+/// success).
+fn emit_digests(
+    opts: &RunOpts,
+    cfg: &Config,
+    index: &mut FindingsIndex,
+    picks: Vec<(Finding, GradeRow, f64)>,
+    report: &mut RunReport,
+) -> Result<()> {
+    // Digest filenames are the ingest identity (REQ-4: the stem is
+    // need-radar's signal title), so two findings of the same
+    // authority × problem on the same day must never share a file —
+    // the second write would silently destroy the first signal
+    // (observed live 2026-12-26: two UNITE building-maintenance
+    // tenders, different notice URLs and deadlines, same stem).
+    // Disambiguate deterministically: first pick keeps the plain
+    // grammar stem, a collidee gets its finding-id prefix inserted
+    // into the problem slug (stable across re-runs — the id is a
+    // content hash of class+url+slug). Existing digests from earlier
+    // runs are also reserved so a new finding can't overwrite one.
+    let mut used_names: std::collections::BTreeSet<String> = std::fs::read_dir(&opts.intel_dir)
+        .map(|rd| {
+            rd.filter_map(std::result::Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
     for (finding, row, evidence_final) in picks {
         let matched = rubric::Matched {
             pattern_id: finding.pattern_id.clone(),
@@ -161,7 +206,19 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
             evidence_final,
             buyer_note: grade::buyer_label(grade::buyer_scope(finding.class)).to_string(),
         };
-        let rendered = digest::render(&input);
+        let mut rendered = digest::render(&input);
+        if !used_names.insert(rendered.filename.clone()) {
+            // Stem collision (same day + authority + problem slug):
+            // insert the finding-id prefix after the problem slug —
+            // deterministic, id-stable, still <company>-<problem…> per
+            // the REQ-4 grammar (the id rides in the problem slug).
+            let id8 = finding.id.get(3..11).unwrap_or(&finding.id).to_string();
+            rendered.filename = format!(
+                "{}-{}-{}-{}.md",
+                finding.fetched_on, finding.company_slug, finding.problem_slug, id8
+            );
+            let _ = used_names.insert(rendered.filename.clone());
+        }
         digest::lint(&rendered.content)?;
         let path = opts.intel_dir.join(&rendered.filename);
         write_atomic(&path, &rendered.content)?;
@@ -172,16 +229,7 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
         report.digests.push(rendered.filename.clone());
         report.lines.push(format!("digest: {}", rendered.filename));
     }
-
-    state::save_crawl(
-        &opts.state_dir.join("problemminer.crawl-state.v1.json"),
-        &crawl,
-    )?;
-    state::save_index(
-        &opts.state_dir.join("problemminer.findings-index.v1.json"),
-        &index,
-    )?;
-    Ok(report)
+    Ok(())
 }
 
 /// Sources sorted by id — deterministic run order.
@@ -339,6 +387,7 @@ async fn run_source(
                 tier: matched.tier,
                 fetched_on: candidate.fetched_on,
                 source_date: candidate.source_date,
+                deadline: candidate.deadline,
                 status: FindingStatus::Candidate,
                 digest_file: None,
                 corroborated: false,
@@ -396,7 +445,11 @@ fn record_skip(
 /// fetched-date desc), with corroboration applied (REQ-3/REQ-8).
 /// Returns (finding, graded row) pairs in selection order.
 #[must_use]
-pub fn select_top_n(index: &FindingsIndex, cap: usize, today: &str) -> Vec<(Finding, GradeRow, f64)> {
+pub fn select_top_n(
+    index: &FindingsIndex,
+    cap: usize,
+    today: &str,
+) -> Vec<(Finding, GradeRow, f64)> {
     // Corroboration: group by (company_slug, problem_slug); ≥2 distinct
     // classes → step the best base row up one row, capped at 0.9
     // (REQ-3); guesses never step (they are never in the index).
@@ -500,6 +553,7 @@ mod tests {
             tier: Tier::Strong,
             fetched_on: fetched.into(),
             source_date: None,
+            deadline: None,
             status: FindingStatus::Candidate,
             digest_file: None,
             corroborated: false,
@@ -642,7 +696,12 @@ label = "in-house tooling gap"
 tier = "strong"
 regex = "we (built|maintain) (it|our) in.house"
 "#;
-        for c in ["complaint-thread", "job-posting", "public-tracker"] {
+        for c in [
+            "complaint-thread",
+            "job-posting",
+            "public-tracker",
+            "tender",
+        ] {
             std::fs::write(dir.join(format!("config/rubric/{c}.toml")), rub).unwrap();
         }
         let hn = r#"{"hits": [
@@ -812,10 +871,111 @@ label = "in-house tooling gap"
 tier = "strong"
 regex = "we (built|maintain) (it|our) in.house"
 "#;
-        for c in ["complaint-thread", "job-posting", "public-tracker"] {
+        for c in [
+            "complaint-thread",
+            "job-posting",
+            "public-tracker",
+            "tender",
+        ] {
             std::fs::write(dir.join(format!("config/rubric/{c}.toml")), rub).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn colliding_stems_get_id_suffixed_distinct_files() {
+        // Observed live 2026-12-26: two UNITE building-maintenance
+        // tenders (different notice URLs, different deadlines) share
+        // authority × problem × day — the second write used to
+        // silently destroy the first. Emission must disambiguate
+        // deterministically and keep both digests.
+        let dir = std::env::temp_dir().join(format!("pm-collide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("config/rubric")).unwrap();
+        std::fs::write(
+            dir.join("config/sources.toml"),
+            "[[sources]]\nid=\"s\"\nclass=\"tender\"\ncompany=\"Contracts Finder\"\nurl=\"https://x\"\nformat=\"cfs_ocds_search\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("config/deny.toml"), "deny_hosts = []").unwrap();
+        std::fs::write(dir.join("config/estate-fit.toml"), "").unwrap();
+        for c in [
+            "complaint-thread",
+            "job-posting",
+            "public-tracker",
+            "tender",
+        ] {
+            std::fs::write(
+                dir.join(format!("config/rubric/{c}.toml")),
+                "risk_value = 0.2\n\n[[patterns]]\nid = \"p\"\nlabel = \"tender: x\"\ntier = \"base\"\nregex = \"x\"\n",
+            )
+            .unwrap();
+        }
+        let cfg = Config::load(&dir.join("config")).unwrap();
+        let mk = |url: &str, deadline: &str| {
+            let id = ids::short_id(&["tender", url, "acme-p"]);
+            Finding {
+                id,
+                class: SourceClass::Tender,
+                source_id: "s".into(),
+                company: "Acme".into(),
+                company_slug: "acme".into(),
+                problem_slug: "p".into(),
+                problem_label: "tender: x".into(),
+                url: url.into(),
+                anchor: "a".into(),
+                quote: "we maintain our in-house stack painfully".into(),
+                pattern_id: "p".into(),
+                tier: Tier::Base,
+                fetched_on: "2026-12-26".into(),
+                source_date: Some("2026-12-20".into()),
+                deadline: Some(deadline.into()),
+                status: FindingStatus::Candidate,
+                digest_file: None,
+                corroborated: false,
+                first_seen: "2026-12-26T00:00:00Z".into(),
+                contacts: vec![],
+            }
+        };
+        let f1 = mk("https://notice/1", "2027-01-04");
+        let f2 = mk("https://notice/2", "2027-01-11");
+        assert_ne!(f1.id, f2.id, "distinct urls → distinct ids");
+        let mut index = FindingsIndex::default();
+        index.findings.insert(f1.id.clone(), f1);
+        index.findings.insert(f2.id.clone(), f2);
+        let picks = select_top_n(&index, 40, "2026-12-26");
+        assert_eq!(picks.len(), 2);
+        let opts = RunOpts {
+            intel_dir: dir.join("intel"),
+            ..RunOpts::default()
+        };
+        let mut report = RunReport::default();
+        emit_digests(&opts, &cfg, &mut index, picks, &mut report).unwrap();
+        assert_eq!(report.digests.len(), 2, "both digests written");
+        assert_ne!(report.digests[0], report.digests[1], "distinct filenames");
+        for name in &report.digests {
+            assert!(
+                dir.join("intel").join(name).exists(),
+                "{name} exists on disk"
+            );
+            // Both remain valid, lintable digests with their own deadline.
+            let text = std::fs::read_to_string(dir.join("intel").join(name)).unwrap();
+            digest::lint(&text).unwrap();
+        }
+        // Index marks both digested with their own file.
+        for f in index.findings.values() {
+            assert_eq!(f.status, FindingStatus::Digested);
+            assert!(f.digest_file.is_some());
+        }
+        assert_eq!(
+            index
+                .findings
+                .values()
+                .filter(|f| f.class == SourceClass::Tender)
+                .count(),
+            2
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

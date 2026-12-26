@@ -13,8 +13,10 @@
 //! Independent corroboration (same company × problem from ≥2 source
 //! classes) steps the grade up one row, capped at 0.9; guesses and
 //! hiring-to-build never step up. `time_to_money` defaults 0.5 and is
-//! 1.0 when an estate-fit mapping exists; `risk` is per class from the
-//! rubric config.
+//! 1.0 when an estate-fit mapping exists; for tenders it is also 1.0
+//! when the published close date is within 30 days (fixed close date —
+//! money moves on a schedule, 2026-12-26). `risk` is per class from
+//! the rubric config.
 
 use crate::config::SourceClass;
 
@@ -110,25 +112,62 @@ pub enum PostingSignal {
 /// "off/from" (leaving a tool) or an explicit object. Keep quoted text
 /// honest via REQ-2 regardless.
 const BUYING_MARKERS: &[&str] = &[
-    "evaluate ", "evaluating ", "vendor", "procure", "procurement",
-    "replace ", "replacing ", "migration off", "migrating off", "migrate off",
-    "migrate from", "migrating from", "switch to", "switching to",
-    "request for proposal", "rfp", "tender", "buy ", "buying ", "purchase",
-    "roll out ", "rolling out", "adopt ", "adopting ", "source a",
+    "evaluate ",
+    "evaluating ",
+    "vendor",
+    "procure",
+    "procurement",
+    "replace ",
+    "replacing ",
+    "migration off",
+    "migrating off",
+    "migrate off",
+    "migrate from",
+    "migrating from",
+    "switch to",
+    "switching to",
+    "request for proposal",
+    "rfp",
+    "tender",
+    "buy ",
+    "buying ",
+    "purchase",
+    "roll out ",
+    "rolling out",
+    "adopt ",
+    "adopting ",
+    "source a",
 ];
 
 /// Build markers — the role exists to make the capability, in-house.
 const BUILD_MARKERS: &[&str] = &[
-    "you will build", "build and own", "own and build", "build our",
-    "building our", "grow the team", "we're hiring", "we are hiring",
-    "0 to 1", "from zero to one", "build internal", "internal tools",
-    "internal tooling", "greenfield", "you'll build", "build the",
+    "you will build",
+    "build and own",
+    "own and build",
+    "build our",
+    "building our",
+    "grow the team",
+    "we're hiring",
+    "we are hiring",
+    "0 to 1",
+    "from zero to one",
+    "build internal",
+    "internal tools",
+    "internal tooling",
+    "greenfield",
+    "you'll build",
+    "build the",
 ];
 
 /// Requirement markers — hands-on experience with the tooling class.
 const REQUIREMENT_MARKERS: &[&str] = &[
-    "experience with", "experience in", "experience required",
-    "proficien", "strong background in", "hands-on", "deep knowledge of",
+    "experience with",
+    "experience in",
+    "experience required",
+    "proficien",
+    "strong background in",
+    "hands-on",
+    "deep knowledge of",
 ];
 
 /// Classify a job-posting quote (hiring-vs-buying). Buying language
@@ -162,7 +201,10 @@ pub const fn posting_row(signal: PostingSignal) -> GradeRow {
 /// Who would actually buy a fix for this signal. Vendor-downstream
 /// (a tracker issue on an OSS product) means the sufferer is one of
 /// many users, not the named company — weaker demand than a team
-/// speaking for itself (2026-12-24 calibration).
+/// speaking for itself (2026-12-24 calibration). A tender's buyer is
+/// the procuring authority itself (2026-12-26) — HiringCompany-
+/// equivalent: the published buyer *is* the organisation with the
+/// allocated budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuyerScope {
     /// OSS tracker issue: the sufferer is downstream users of the named
@@ -172,6 +214,10 @@ pub enum BuyerScope {
     CommentingTeam,
     /// Job posting: the company itself.
     HiringCompany,
+    /// Tender: the published buyer is the procuring authority itself —
+    /// money already allocated by that exact organisation
+    /// (HiringCompany-equivalent, factor 1.0).
+    ProcuringAuthority,
 }
 
 /// Buyer factor per scope.
@@ -179,7 +225,9 @@ pub enum BuyerScope {
 pub const fn buyer_factor(scope: BuyerScope) -> f64 {
     match scope {
         BuyerScope::VendorDownstream => 0.8,
-        BuyerScope::CommentingTeam | BuyerScope::HiringCompany => 1.0,
+        BuyerScope::CommentingTeam | BuyerScope::HiringCompany | BuyerScope::ProcuringAuthority => {
+            1.0
+        }
     }
 }
 
@@ -190,6 +238,7 @@ pub const fn buyer_scope(class: crate::config::SourceClass) -> BuyerScope {
         crate::config::SourceClass::PublicTracker => BuyerScope::VendorDownstream,
         crate::config::SourceClass::ComplaintThread => BuyerScope::CommentingTeam,
         crate::config::SourceClass::JobPosting => BuyerScope::HiringCompany,
+        crate::config::SourceClass::Tender => BuyerScope::ProcuringAuthority,
     }
 }
 
@@ -197,11 +246,12 @@ pub const fn buyer_scope(class: crate::config::SourceClass) -> BuyerScope {
 #[must_use]
 pub const fn buyer_label(scope: BuyerScope) -> &'static str {
     match scope {
-        BuyerScope::VendorDownstream => {
-            "vendor-downstream (sufferers are users, not the vendor)"
-        }
+        BuyerScope::VendorDownstream => "vendor-downstream (sufferers are users, not the vendor)",
         BuyerScope::CommentingTeam => "commenting team (speaks for its own pain)",
         BuyerScope::HiringCompany => "the company itself",
+        BuyerScope::ProcuringAuthority => {
+            "the procuring authority itself (tender buyer = the authority)"
+        }
     }
 }
 
@@ -269,6 +319,9 @@ pub fn base_row(class: SourceClass, tier: crate::config::Tier) -> GradeRow {
         (SourceClass::ComplaintThread, Tier::Base) => GradeRow::PainStated,
         (SourceClass::PublicTracker, Tier::Strong) => GradeRow::ReplacementGap,
         (SourceClass::PublicTracker, Tier::Base) => GradeRow::PainStated,
+        // A tender is money already allocated: the row, whatever the
+        // matched pattern's tier (2026-12-26).
+        (SourceClass::Tender, _) => GradeRow::Tender,
     }
 }
 
@@ -296,6 +349,35 @@ pub fn time_to_money(estate_fit: bool) -> f64 {
     } else {
         0.5
     }
+}
+
+/// `time_to_money` with the tender close-date rule (2026-12-26): a
+/// tender has a fixed close date — money moves on a schedule — so when
+/// the published closing date is within 30 days of today,
+/// time_to_money is 1.0; more than 30 days out (or unknown/unparseable,
+/// or the tender already closed) keeps 0.5. Closeness must be
+/// *published*, never guessed: an absent deadline never earns 1.0.
+/// Estate fit still lifts to 1.0 for every class, as before.
+#[must_use]
+pub fn time_to_money_with_deadline(
+    class: SourceClass,
+    estate_fit: bool,
+    deadline: Option<&str>,
+    today: &str,
+) -> f64 {
+    if estate_fit {
+        return 1.0;
+    }
+    if class == SourceClass::Tender {
+        if let Some(d) = deadline {
+            if let Some(days_out) = civil_days(today, d) {
+                if (0..=30).contains(&days_out) {
+                    return 1.0;
+                }
+            }
+        }
+    }
+    0.5
 }
 
 /// `risk` per source class from the rubric config (REQ-3: the
@@ -429,7 +511,10 @@ mod tests {
             classify_posting("we are evaluating vendors for our BI stack"),
             PostingSignal::BuyingSignal
         );
-        assert_eq!(posting_row(PostingSignal::BuyingSignal), GradeRow::JobPosting);
+        assert_eq!(
+            posting_row(PostingSignal::BuyingSignal),
+            GradeRow::JobPosting
+        );
 
         // Requirement naming the tooling class: a lead at 0.5.
         assert_eq!(
@@ -466,9 +551,18 @@ mod tests {
     #[test]
     fn buyer_scope_and_factor() {
         use crate::config::SourceClass;
-        assert_eq!(buyer_scope(SourceClass::PublicTracker), BuyerScope::VendorDownstream);
-        assert_eq!(buyer_scope(SourceClass::ComplaintThread), BuyerScope::CommentingTeam);
-        assert_eq!(buyer_scope(SourceClass::JobPosting), BuyerScope::HiringCompany);
+        assert_eq!(
+            buyer_scope(SourceClass::PublicTracker),
+            BuyerScope::VendorDownstream
+        );
+        assert_eq!(
+            buyer_scope(SourceClass::ComplaintThread),
+            BuyerScope::CommentingTeam
+        );
+        assert_eq!(
+            buyer_scope(SourceClass::JobPosting),
+            BuyerScope::HiringCompany
+        );
         assert!((buyer_factor(BuyerScope::VendorDownstream) - 0.8).abs() < f64::EPSILON);
         assert!((buyer_factor(BuyerScope::CommentingTeam) - 1.0).abs() < f64::EPSILON);
     }
@@ -478,9 +572,11 @@ mod tests {
         // The observed defect: grafana#43347 (2021) ranked #1. Row 0.5
         // (pain stated) × age 0.5 (>2y) × buyer 0.8 (vendor-downstream)
         // = 0.20 — below a fresh complaint's 0.5.
-        let stale = GradeRow::PainStated.value() * age_factor(Some("2021-09-13"), "2026-12-24")
+        let stale = GradeRow::PainStated.value()
+            * age_factor(Some("2021-09-13"), "2026-12-24")
             * buyer_factor(BuyerScope::VendorDownstream);
-        let fresh = GradeRow::PainStated.value() * age_factor(Some("2026-12-01"), "2026-12-24")
+        let fresh = GradeRow::PainStated.value()
+            * age_factor(Some("2026-12-01"), "2026-12-24")
             * buyer_factor(BuyerScope::CommentingTeam);
         assert!((stale - 0.2).abs() < 1e-9, "stale = {stale}");
         assert!((fresh - 0.5).abs() < f64::EPSILON);
@@ -491,6 +587,85 @@ mod tests {
     fn time_to_money_default_and_estate_fit() {
         assert!((time_to_money(false) - 0.5).abs() < f64::EPSILON);
         assert!((time_to_money(true) - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn tender_class_grades_the_tender_row() {
+        // REQ-1 extension (2026-12-26): the tender class lands on the
+        // pre-existing GradeRow::Tender (0.8), whatever the matched
+        // pattern tier; buyer scope is the procuring authority itself
+        // at factor 1.0 (HiringCompany-equivalent).
+        for tier in [Tier::Base, Tier::Strong] {
+            let row = base_row(SourceClass::Tender, tier);
+            assert_eq!(row, GradeRow::Tender);
+            assert!((row.value() - 0.8).abs() < f64::EPSILON);
+            assert_eq!(row.label(), "tender");
+        }
+        assert_eq!(
+            buyer_scope(SourceClass::Tender),
+            BuyerScope::ProcuringAuthority
+        );
+        assert!(
+            (buyer_factor(BuyerScope::ProcuringAuthority) - 1.0).abs() < f64::EPSILON,
+            "procuring authority is HiringCompany-equivalent"
+        );
+        assert_eq!(
+            buyer_label(BuyerScope::ProcuringAuthority),
+            "the procuring authority itself (tender buyer = the authority)"
+        );
+    }
+
+    #[test]
+    fn tender_time_to_money_follows_close_date() {
+        // 2026-12-26 rule: published close ≤30 days out → 1.0; further
+        // out, unknown, or already closed → 0.5. Estate fit still wins.
+        let today = "2026-12-26";
+        let t = SourceClass::Tender;
+        assert!(
+            (time_to_money_with_deadline(t, false, Some("2027-01-20"), today) - 1.0).abs()
+                < f64::EPSILON,
+            "25 days out → 1.0"
+        );
+        assert!(
+            (time_to_money_with_deadline(t, false, Some("2027-01-25"), today) - 1.0).abs()
+                < f64::EPSILON,
+            "exactly 30 days out → 1.0"
+        );
+        assert!(
+            (time_to_money_with_deadline(t, false, Some("2027-01-26"), today) - 0.5).abs()
+                < f64::EPSILON,
+            "31 days out → 0.5"
+        );
+        assert!(
+            (time_to_money_with_deadline(t, false, Some("2027-02-28"), today) - 0.5).abs()
+                < f64::EPSILON,
+            "far out → 0.5"
+        );
+        assert!(
+            (time_to_money_with_deadline(t, false, None, today) - 0.5).abs() < f64::EPSILON,
+            "unpublished deadline never earns 1.0"
+        );
+        assert!(
+            (time_to_money_with_deadline(t, false, Some("2026-12-01"), today) - 0.5).abs()
+                < f64::EPSILON,
+            "already closed → 0.5"
+        );
+        assert!(
+            (time_to_money_with_deadline(t, true, Some("2027-06-01"), today) - 1.0).abs()
+                < f64::EPSILON,
+            "estate fit wins regardless"
+        );
+        // Non-tender classes keep the original rule.
+        assert!(
+            (time_to_money_with_deadline(
+                SourceClass::JobPosting,
+                false,
+                Some("2027-01-01"),
+                today
+            ) - 0.5)
+                .abs()
+                < f64::EPSILON
+        );
     }
 
     #[test]

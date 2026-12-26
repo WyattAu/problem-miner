@@ -3,8 +3,10 @@
 //!
 //! Deny-by-default: only entries in `sources.toml` are reachable; the
 //! hard deny list (`deny.toml`) overrides any entry (checked in
-//! [`crate::compliance`]). v1 knows exactly three source classes; an
-//! unknown class fails the load with a named reason.
+//! [`crate::compliance`]). v1.1 knows exactly four source classes (the
+//! fourth, `tender`, resolved 2026-12-26 — UK public procurement,
+//! need-radar spec §6 note 5); an unknown class fails the load with a
+//! named reason.
 
 use crate::error::{Error, Result};
 use serde::Deserialize;
@@ -14,8 +16,10 @@ use std::collections::BTreeMap;
 /// config may raise it, never lower it).
 pub const RATE_FLOOR_SECS: f64 = 2.0;
 
-/// v1 source classes (REQ-1: exactly three; unknown classes rejected at
-/// config load with a named reason).
+/// v1.1 source classes (REQ-1: v1 shipped exactly three; the fourth,
+/// `tender`, was resolved 2026-12-26 — UK public procurement, need-radar
+/// spec §6 note 5. Unknown classes still rejected at config load with a
+/// named reason).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SourceClass {
@@ -31,6 +35,12 @@ pub enum SourceClass {
     /// recurring support/FAQ clusters, `feature-request` labels, "how
     /// do I" issues with no answer.
     PublicTracker,
+    /// UK public-procurement tender notices (Contracts Finder OCDS
+    /// search, 2026-12-26): a published tender is money already
+    /// allocated by a procuring authority — the strongest demand row
+    /// the ladder carries ([`crate::grade::GradeRow::Tender`] 0.8 was
+    /// in the ladder from day one). The buyer is the authority itself.
+    Tender,
 }
 
 impl SourceClass {
@@ -41,14 +51,16 @@ impl SourceClass {
             SourceClass::JobPosting => "job-posting",
             SourceClass::ComplaintThread => "complaint-thread",
             SourceClass::PublicTracker => "public-tracker",
+            SourceClass::Tender => "tender",
         }
     }
 
     /// All classes in stable order.
-    pub const ALL: [SourceClass; 3] = [
+    pub const ALL: [SourceClass; 4] = [
         SourceClass::ComplaintThread,
         SourceClass::JobPosting,
         SourceClass::PublicTracker,
+        SourceClass::Tender,
     ];
 }
 
@@ -65,6 +77,12 @@ pub enum SourceFormat {
     GhIssues,
     /// Lever public postings JSON (`api.lever.co/v0/postings/<co>?mode=json`).
     LeverJobs,
+    /// Contracts Finder published-notices OCDS search
+    /// (`/Published/Notices/OCDS/Search`): an OCDS 1.1 release package
+    /// per fetch; each release is one tender notice (verified live
+    /// 2026-12-26). The endpoint filters server-side by date window +
+    /// stage only; CPV/text selection happens in the tender rubric.
+    CfsOcdsSearch,
 }
 
 /// Fetch-surface class of a source: which REQ-5 gates apply.
@@ -474,6 +492,20 @@ regex = "we (built|maintain) in.house"
                 "rubric/public-tracker.toml".into(),
                 rubric_toml("tracker pain"),
             ),
+            (
+                "rubric/tender.toml".into(),
+                r#"
+risk_value = 0.2
+risk_note = "public OGL procurement data"
+
+[[patterns]]
+id = "tender-facilities"
+label = "tender: facilities services"
+tier = "base"
+regex = "cleaning services"
+"#
+                .into(),
+            ),
         ];
         files.extend(
             extra_files
@@ -516,6 +548,31 @@ format = "gh_issues"
         for class in SourceClass::ALL {
             assert_eq!(cfg.rubric(class).patterns.len(), 1);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tender_class_parses_as_fourth_class() {
+        // REQ-1 extension (2026-12-26, need-radar spec §6 note 5): the
+        // `tender` class loads with its own rubric file; the label is
+        // "tender".
+        let dir = full_dir(
+            r#"
+[[sources]]
+id = "cfs-tender"
+class = "tender"
+company = "Contracts Finder"
+url = "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?stages=tender&limit=100"
+format = "cfs_ocds_search"
+kind = "api"
+"#,
+            &[],
+        );
+        let cfg = Config::load(&dir).unwrap();
+        assert_eq!(cfg.sources[1].class, SourceClass::Tender);
+        assert_eq!(cfg.sources[1].class.as_str(), "tender");
+        assert_eq!(cfg.sources[1].format, SourceFormat::CfsOcdsSearch);
+        assert_eq!(cfg.rubric(SourceClass::Tender).patterns.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
