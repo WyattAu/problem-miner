@@ -197,9 +197,11 @@ kind = "api"            # documented public read API: robots gate bypassed only 
 #    (the close date) and a tenderNotice document URL per notice.
 #    The API filters server-side by publishedFrom/To window and
 #    stage ONLY — there is no text or CPV query parameter — so the
-#    seed "queries" are date windows and the cleaning/facilities/
-#    maintenance + robotics/automation selection happens
-#    deterministically in config/rubric/tender.toml. CPV codes ride
+#    seed "queries" are ROLLING date windows ({{today-Nd}} tokens,
+#    substituted at config load against the current UTC date — a
+#    hardcoded window goes stale and silently mines nothing new)
+#    and the cleaning/facilities/maintenance + robotics/automation
+#    selection happens deterministically in config/rubric/tender.toml. CPV codes ride
 #    in each release's classification (scheme CPV) and are carried
 #    verbatim in the notice text; FM-relevant families include
 #    90 (cleaning/environmental), 50 (maintenance/repair), 71
@@ -217,26 +219,26 @@ kind = "api"            # documented public read API: robots gate bypassed only 
 #    but the fetch is wasted).
 
 [[sources]]
-id = "cfs-tender-week-50"
+id = "cfs-tender-rolling-21-14"
 class = "tender"
 company = "Contracts Finder"       # fallback only; the parser uses release.buyer.name
-url = "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?publishedFrom=2026-12-07T00:00:00&publishedTo=2026-12-14T00:00:00&stages=tender&limit=100"
+url = "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?publishedFrom={{today-21d}}T00:00:00&publishedTo={{today-14d}}T00:00:00&stages=tender&limit=100"
 format = "cfs_ocds_search"
 kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
-id = "cfs-tender-week-51"
+id = "cfs-tender-rolling-14-7"
 class = "tender"
 company = "Contracts Finder"
-url = "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?publishedFrom=2026-12-14T00:00:00&publishedTo=2026-12-21T00:00:00&stages=tender&limit=100"
+url = "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?publishedFrom={{today-14d}}T00:00:00&publishedTo={{today-7d}}T00:00:00&stages=tender&limit=100"
 format = "cfs_ocds_search"
 kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
 [[sources]]
-id = "cfs-tender-week-52"
+id = "cfs-tender-rolling-7-0"
 class = "tender"
 company = "Contracts Finder"
-url = "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?publishedFrom=2026-12-21T00:00:00&publishedTo=2026-12-28T00:00:00&stages=tender&limit=100"
+url = "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?publishedFrom={{today-7d}}T00:00:00&publishedTo={{today}}T00:00:00&stages=tender&limit=100"
 format = "cfs_ocds_search"
 kind = "api"            # documented public read API: robots gate bypassed only (see header)
 

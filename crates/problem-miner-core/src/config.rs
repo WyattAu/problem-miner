@@ -337,8 +337,21 @@ impl Config {
 
         let fits = read_toml::<FitsToml>(&dir.join("estate-fit.toml"))?.fits;
 
+        // Rolling date windows: `{{today}}` / `{{today-Nd}}` tokens in
+        // source URLs substitute against the current UTC date so tender
+        // windows slide with the clock (a hardcoded window goes stale and
+        // silently mines nothing new). Unknown tokens fail closed.
+        let today = crate::ids::today();
+        let mut sources = Vec::with_capacity(raw.sources.len());
+        for s in raw.sources {
+            sources.push(Source {
+                url: substitute_today(&s.url, &today)?,
+                ..s
+            });
+        }
+
         Ok(Config {
-            sources: raw.sources,
+            sources,
             disabled: raw.disabled,
             deny,
             ratelimits,
@@ -421,6 +434,98 @@ impl Default for RateLimits {
     }
 }
 
+/// Days since the civil epoch (Hinnant) for a `YYYY-MM-DD` date.
+fn days_from_ymd(date: &str) -> Result<i64> {
+    fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = y - era * 400;
+        let mp = (m + 9).rem_euclid(12);
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    }
+    let mut it = date.split('-');
+    let (y, m, d) = match (it.next(), it.next(), it.next()) {
+        (Some(y), Some(m), Some(d)) => (y, m, d),
+        _ => {
+            return Err(Error::Config(format!(
+                "bad date '{date}' (want YYYY-MM-DD)"
+            )))
+        }
+    };
+    let (y, m, d): (i64, i64, i64) = match (y.parse(), m.parse(), d.parse()) {
+        (Ok(y), Ok(m), Ok(d)) => (y, m, d),
+        _ => return Err(Error::Config(format!("bad date numbers in '{date}'"))),
+    };
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return Err(Error::Config(format!("date out of range '{date}'")));
+    }
+    Ok(days_from_civil(y, m, d))
+}
+
+/// Inverse of [`days_from_ymd`] (Hinnant's civil_from_days).
+fn civil_from_days(days: i64) -> String {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Substitutes rolling date tokens in a source URL against `today`
+/// (`YYYY-MM-DD`): `{{today}}` → today, `{{today-Nd}}` → today − N days
+/// (N = 0..=400). Unknown tokens fail closed with a named error — a
+/// silently-unsubstituted URL would fetch a wrong window forever.
+///
+/// # Errors
+/// [`Error::Config`] for unterminated/unknown tokens or bad offsets.
+fn substitute_today(url: &str, today: &str) -> Result<String> {
+    let base = days_from_ymd(today)?;
+    let mut out = String::with_capacity(url.len());
+    let mut rest = url;
+    while let Some(start) = rest.find("{{") {
+        let Some(end_off) = rest[start..].find("}}") else {
+            return Err(Error::Config(format!(
+                "unterminated '{{{{' token in url: {url}"
+            )));
+        };
+        let end = start + end_off + 2;
+        out.push_str(&rest[..start]);
+        let token = &rest[start..end];
+        let inner = &token[2..token.len() - 2];
+        if inner == "today" {
+            out.push_str(today);
+        } else if let Some(off) = inner
+            .strip_prefix("today-")
+            .and_then(|s| s.strip_suffix('d'))
+        {
+            let n: i64 = off.parse().map_err(|_| {
+                Error::Config(format!("bad offset in token {token} (want today-Nd)"))
+            })?;
+            if !(0..=400).contains(&n) {
+                return Err(Error::Config(format!(
+                    "offset out of range in {token} (0..=400)"
+                )));
+            }
+            out.push_str(&civil_from_days(base - n));
+        } else {
+            return Err(Error::Config(format!(
+                "unknown token {token} in url: {url} (supported: {{{{today}}}}, {{{{today-Nd}}}})"
+            )));
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -455,6 +560,46 @@ format = "hn_search"
             std::fs::write(p, body).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn rolling_tokens_substitute() {
+        assert_eq!(
+            substitute_today(
+                "https://x/Search?publishedFrom={{today-21d}}T00:00:00&publishedTo={{today}}T00:00:00",
+                "2026-12-27",
+            )
+            .unwrap(),
+            "https://x/Search?publishedFrom=2026-12-06T00:00:00&publishedTo=2026-12-27T00:00:00"
+        );
+        // Month boundary + no-token passthrough.
+        assert_eq!(
+            substitute_today("https://x/?from={{today-27d}}", "2026-01-05").unwrap(),
+            "https://x/?from=2025-12-09"
+        );
+        assert_eq!(
+            substitute_today("https://plain.example/no-tokens", "2026-12-27").unwrap(),
+            "https://plain.example/no-tokens"
+        );
+    }
+
+    #[test]
+    fn rolling_unknown_token_fails_closed() {
+        let err = format!(
+            "{}",
+            substitute_today("https://x/{{yesterday}}", "2026-12-27").unwrap_err()
+        );
+        assert!(err.contains("unknown token"), "{err}");
+        let err = format!(
+            "{}",
+            substitute_today("https://x/{{today-500d}}", "2026-12-27").unwrap_err()
+        );
+        assert!(err.contains("out of range"), "{err}");
+        let err = format!(
+            "{}",
+            substitute_today("https://x/{{today-1d", "2026-12-27").unwrap_err()
+        );
+        assert!(err.contains("unterminated"), "{err}");
     }
 
     fn rubric_toml(label: &str) -> String {
