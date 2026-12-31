@@ -22,7 +22,8 @@ use std::path::Path;
 pub const CRAWL_KIND: &str = "problemminer.crawl-state.v1";
 
 /// Envelope kind: findings index (candidates, skips, digest links).
-pub const INDEX_KIND: &str = "problemminer.findings-index.v1";
+pub const COUNTERS_KIND: &str = "problemminer.scan-counters.v1";
+const INDEX_KIND: &str = "problemminer.findings-index.v1";
 
 /// One robots.txt rule (`allow = true` for an `Allow:` line).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,4 +362,23 @@ mod tests {
         assert_eq!(loaded, index);
         let _ = std::fs::remove_file(&path);
     }
+}
+
+/// Save the run's per-source aperture counters (atomic, envelope
+/// `problemminer.scan-counters.v1`).
+///
+/// # Errors
+///
+/// [`Error::State`] on envelope or write failure.
+pub fn save_counters(path: &Path, counters: &crate::run::ScanCounters) -> Result<()> {
+    save_envelope(path, COUNTERS_KIND, counters)
+}
+
+/// Load scan counters; policy as [`load_crawl`].
+///
+/// # Errors
+///
+/// [`Error::State`] when the file is not a counters envelope.
+pub fn load_counters(path: &Path) -> Result<Option<crate::run::ScanCounters>> {
+    load_envelope(path, COUNTERS_KIND)
 }

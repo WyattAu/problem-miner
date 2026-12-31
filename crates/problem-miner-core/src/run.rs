@@ -64,6 +64,31 @@ pub struct RunReport {
     pub digests: Vec<String>,
     /// True when `--dry-run`.
     pub dry_run: bool,
+    /// Per-source aperture: scanned (candidates examined) vs matched
+    /// (rubric-admitted). The gauge that separates "the market published
+    /// nothing" from "our rubric missed it" (2026-12-27 lesson: a stable
+    /// digest count was ambiguous evidence for a week).
+    pub flow: Vec<SourceFlow>,
+}
+
+/// One source's aperture for a run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SourceFlow {
+    pub source: String,
+    pub class: String,
+    pub scanned: usize,
+    pub matched: usize,
+    pub new_findings: usize,
+}
+
+/// Per-run aperture counters, persisted as
+/// `problemminer.scan-counters.v1` for history (the gauge that makes the
+/// aperture visible: scanned vs matched per source, per run).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScanCounters {
+    /// RFC3339 run timestamp.
+    pub generated_at: String,
+    pub sources: Vec<SourceFlow>,
 }
 
 /// Load-or-default state files (REQ-7: loud starts).
@@ -94,6 +119,7 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
     };
 
     let mut report = RunReport {
+        flow: Vec::new(),
         dry_run: opts.dry_run,
         ..RunReport::default()
     };
@@ -122,7 +148,7 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
     let today = ids::today();
 
     for source in sorted_sources(&cfg) {
-        let line = run_source(
+        let (line, flow) = run_source(
             source,
             &cfg,
             &policy,
@@ -135,6 +161,9 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
             &today,
         )
         .await?;
+        if let Some(flow) = flow {
+            report.flow.push(flow);
+        }
         report.lines.push(line);
     }
 
@@ -142,6 +171,13 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
     let picks = select_top_n(&index, opts.cap, &today);
     emit_digests(opts, &cfg, &mut index, picks, &mut report)?;
 
+    crate::state::save_counters(
+        &opts.state_dir.join("problemminer.scan-counters.v1.json"),
+        &crate::run::ScanCounters {
+            generated_at: ids::now_rfc3339(),
+            sources: report.flow.clone(),
+        },
+    )?;
     state::save_crawl(
         &opts.state_dir.join("problemminer.crawl-state.v1.json"),
         &crawl,
@@ -249,16 +285,17 @@ async fn run_source(
     crawl: &mut CrawlState,
     index: &mut FindingsIndex,
     report: &mut RunReport,
+
     opts: &RunOpts,
     today: &str,
-) -> Result<String> {
+) -> Result<(String, Option<SourceFlow>)> {
     // Deny-by-default policy gate (checked before any fetch, robots
     // included).
     match policy.check(&source.url)? {
         Decision::Allow => {}
         Decision::Deny(reason) => {
             record_skip(index, report, &source.id, &source.url, &reason);
-            return Ok(format!("{}: DENIED ({reason})", source.id));
+            return Ok((format!("{}: DENIED ({reason})", source.id), None));
         }
     }
 
@@ -270,7 +307,7 @@ async fn run_source(
         let paged_url = paginated(&source.url, page);
         if let Decision::Deny(reason) = policy.check(&paged_url)? {
             record_skip(index, report, &source.id, &paged_url, &reason);
-            return Ok(format!("{}: DENIED ({reason})", source.id));
+            return Ok((format!("{}: DENIED ({reason})", source.id), None));
         }
 
         // robots.txt gate (TTL-cached per host). API-class sources
@@ -281,7 +318,7 @@ async fn run_source(
         if source.kind == SourceKind::Scrape {
             if let Decision::Deny(reason) = policy.robots_check(&paged_url, crawl, fetcher).await? {
                 record_skip(index, report, &source.id, &paged_url, &reason);
-                return Ok(format!("{}: SKIP ({reason})", source.id));
+                return Ok((format!("{}: SKIP ({reason})", source.id), None));
             }
         }
 
@@ -297,7 +334,7 @@ async fn run_source(
                 // never "retry harder" (REQ-5).
                 let reason = format!("http {status} — public-data-only: skip and record");
                 record_skip(index, report, &source.id, &paged_url, &reason);
-                return Ok(format!("{}: SKIP ({reason})", source.id));
+                return Ok((format!("{}: SKIP ({reason})", source.id), None));
             }
             Err(crate::scrape::ScrapeError::HttpStatus(status)) => {
                 record_skip(
@@ -307,7 +344,7 @@ async fn run_source(
                     &paged_url,
                     &format!("http {status}"),
                 );
-                return Ok(format!("{}: SKIP (http {status})", source.id));
+                return Ok((format!("{}: SKIP (http {status})", source.id), None));
             }
             Err(e) => {
                 record_skip(
@@ -317,7 +354,7 @@ async fn run_source(
                     &paged_url,
                     &format!("fetch failed: {e}"),
                 );
-                return Ok(format!("{}: SKIP ({e})", source.id));
+                return Ok((format!("{}: SKIP ({e})", source.id), None));
             }
         };
 
@@ -348,7 +385,10 @@ async fn run_source(
     let rub = cfg.rubric(source.class);
     let total = candidates.len();
     let mut new = 0usize;
+    let mut scanned = 0usize;
+    let mut matched_n = 0usize;
     for candidate in candidates {
+        scanned += 1;
         let hash = ids::content_hash(candidate.body.as_bytes());
         if crawl.seen.get(&candidate.url).is_some_and(|h| *h == hash) {
             continue; // unchanged content never re-digests (REQ-7)
@@ -357,6 +397,7 @@ async fn run_source(
             crawl.seen.insert(candidate.url, hash); // seen, no signal
             continue;
         };
+        matched_n += 1;
         let id = ids::short_id(&[
             source.class.as_str(),
             &candidate.url,
@@ -400,10 +441,20 @@ async fn run_source(
     }
     report.findings_new += new;
 
-    Ok(format!(
-        "{}: {total} candidates, {new} new findings (class {})",
-        source.id,
-        source.class.as_str()
+    let flow = SourceFlow {
+        source: source.id.clone(),
+        class: source.class.as_str().to_string(),
+        scanned,
+        matched: matched_n,
+        new_findings: new,
+    };
+    Ok((
+        format!(
+            "{}: {total} candidates ({scanned} scanned, {matched_n} matched), {new} new findings (class {})",
+            source.id,
+            source.class.as_str()
+        ),
+        Some(flow),
     ))
 }
 
