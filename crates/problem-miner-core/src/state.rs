@@ -62,6 +62,10 @@ pub struct CrawlState {
     pub seen: BTreeMap<String, String>,
     /// source id → pagination cursor.
     pub cursors: BTreeMap<String, Cursor>,
+    /// source id → last successful fetch date (YYYY-MM-DD); drives the
+    /// cadence tiers.
+    #[serde(default)]
+    pub last_fetch: BTreeMap<String, String>,
 }
 
 /// Finding lifecycle (REQ-8/REQ-10).

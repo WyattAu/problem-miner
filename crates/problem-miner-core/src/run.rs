@@ -36,6 +36,8 @@ pub struct RunOpts {
     pub intel_dir: PathBuf,
     /// Max pages fetched per source per run (bounds runtime).
     pub page_budget: u32,
+    /// Run every source regardless of cadence (--all).
+    pub all_sources: bool,
 }
 
 impl Default for RunOpts {
@@ -47,6 +49,7 @@ impl Default for RunOpts {
             state_dir: PathBuf::from("state"),
             intel_dir: PathBuf::from("intel"),
             page_budget: 2,
+            all_sources: false,
         }
     }
 }
@@ -74,10 +77,15 @@ pub struct RunReport {
 /// One source's aperture for a run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceFlow {
+    /// Stable source id.
     pub source: String,
+    /// Signal class.
     pub class: String,
+    /// Candidates examined this run (the aperture).
     pub scanned: usize,
+    /// Candidates the rubric admitted.
     pub matched: usize,
+    /// Findings added this run.
     pub new_findings: usize,
 }
 
@@ -88,6 +96,7 @@ pub struct SourceFlow {
 pub struct ScanCounters {
     /// RFC3339 run timestamp.
     pub generated_at: String,
+    /// Per-source aperture for the run.
     pub sources: Vec<SourceFlow>,
 }
 
@@ -148,6 +157,13 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
     let today = ids::today();
 
     for source in sorted_sources(&cfg) {
+        let cadence = source.cadence.as_str();
+        let last = crawl.last_fetch.get(&source.id).map(|s| s.as_str());
+        if !opts.all_sources && !cadence_due(cadence, last, &today) {
+            let line = format!("{cadence}: {cadence} cadence, last fetch {last:?} - skipped (not due; --all to force)");
+            report.lines.push(line);
+            continue;
+        }
         let (line, flow) = run_source(
             source,
             &cfg,
@@ -276,6 +292,27 @@ fn sorted_sources(cfg: &Config) -> Vec<&Source> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Cadence gate: is `source` due for a fetch today? Pure function of the
+/// cadence tier, the last successful fetch date, and today's date.
+/// Unknown cadence values are rejected at config load, so this match is
+/// total in practice; `last_fetch` absent means never fetched (due).
+#[must_use]
+pub fn cadence_due(cadence: &str, last_fetch: Option<&str>, today: &str) -> bool {
+    let Some(last) = last_fetch else {
+        return true;
+    };
+    let days = match crate::grade::civil_days(last, today) {
+        Some(d) => d,
+        None => return true,
+    };
+    match cadence {
+        "daily" => days >= 1,
+        "weekly" => days >= 7,
+        "monthly" => days >= 28,
+        _ => true,
+    }
+}
+
 async fn run_source(
     source: &Source,
     cfg: &Config,
@@ -440,6 +477,9 @@ async fn run_source(
         crawl.seen.insert(candidate.url, hash);
     }
     report.findings_new += new;
+    crawl
+        .last_fetch
+        .insert(source.id.clone(), today.to_string());
 
     let flow = SourceFlow {
         source: source.id.clone(),
@@ -576,11 +616,29 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    // Tests may use unwrap/expect: descriptive failures, no production path.
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
     use super::*;
     use crate::compliance::Clock;
     use crate::config::Tier;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn cadence_due_gates_by_tier() {
+        // never fetched: always due
+        assert!(cadence_due("daily", None, "2026-12-31"));
+        assert!(cadence_due("monthly", None, "2026-12-31"));
+        // daily: due on any new day
+        assert!(cadence_due("daily", Some("2026-12-30"), "2026-12-31"));
+        assert!(!cadence_due("daily", Some("2026-12-31"), "2026-12-31"));
+        // weekly: due at 7+, not at 6
+        assert!(cadence_due("weekly", Some("2026-12-24"), "2026-12-31"));
+        assert!(!cadence_due("weekly", Some("2026-12-30"), "2026-12-31"));
+        // monthly: due at 28+
+        assert!(cadence_due("monthly", Some("2026-12-01"), "2026-12-31"));
+        assert!(!cadence_due("monthly", Some("2026-12-10"), "2026-12-31"));
+    }
 
     fn finding(
         id: &str,
@@ -770,6 +828,7 @@ regex = "we (built|maintain) (it|our) in.house"
         let opts = RunOpts {
             cap: 40,
             dry_run: false,
+            all_sources: true,
             config_dir: dir.join("config"),
             state_dir: dir.join("state"),
             intel_dir: dir.join("intel"),
@@ -1046,6 +1105,7 @@ regex = "we (built|maintain) (it|our) in.house"
         let opts = RunOpts {
             cap: 40,
             dry_run: false,
+            all_sources: true,
             config_dir: dir.join("config"),
             state_dir: dir.join("state"),
             intel_dir: dir.join("intel"),
@@ -1063,7 +1123,7 @@ regex = "we (built|maintain) (it|our) in.house"
             clock: &clock,
         };
         let mut report = RunReport::default();
-        let outcome = run_source(
+        let (outcome, _) = run_source(
             &cfg.sources[0],
             &cfg,
             &policy,
@@ -1099,6 +1159,7 @@ regex = "we (built|maintain) (it|our) in.house"
         let opts = RunOpts {
             cap: 40,
             dry_run: false,
+            all_sources: true,
             config_dir: dir.join("config"),
             state_dir: dir.join("state"),
             intel_dir: dir.join("intel"),
@@ -1114,7 +1175,7 @@ regex = "we (built|maintain) (it|our) in.house"
             clock: &clock,
         };
         let mut report = RunReport::default();
-        let outcome = run_source(
+        let (outcome, _) = run_source(
             &cfg.sources[0],
             &cfg,
             &policy,
@@ -1153,6 +1214,7 @@ regex = "we (built|maintain) (it|our) in.house"
         let opts = RunOpts {
             cap: 40,
             dry_run: false,
+            all_sources: true,
             config_dir: dir.join("config"),
             state_dir: dir.join("state"),
             intel_dir: dir.join("intel"),

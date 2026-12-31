@@ -283,7 +283,7 @@ pub fn age_factor(source_date: Option<&str>, today: &str) -> f64 {
 /// Whole days between two `YYYY-MM-DD` dates (None on unparseable
 /// input). Days-based civil arithmetic — no time library in this crate.
 #[must_use]
-fn civil_days(from: &str, to: &str) -> Option<i64> {
+pub fn civil_days(from: &str, to: &str) -> Option<i64> {
     fn ymd(s: &str) -> Option<(i64, i64, i64)> {
         let mut it = s.split('-');
         let y = it.next()?.parse::<i64>().ok()?;

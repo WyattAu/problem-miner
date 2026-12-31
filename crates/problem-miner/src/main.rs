@@ -32,6 +32,9 @@ enum Command {
         /// fetching or writing (REQ-8 oracle).
         #[arg(long)]
         dry_run: bool,
+        /// Run every source regardless of cadence.
+        #[arg(long)]
+        all_sources: bool,
         /// Max pages fetched per source this run.
         #[arg(long, default_value_t = 2)]
         page_budget: u32,
@@ -73,6 +76,7 @@ fn main() -> anyhow::Result<()> {
         Command::Run {
             cap,
             dry_run,
+            all_sources,
             page_budget,
             config_dir,
             state_dir,
@@ -81,6 +85,7 @@ fn main() -> anyhow::Result<()> {
             let opts = RunOpts {
                 cap,
                 dry_run,
+                all_sources,
                 page_budget,
                 config_dir,
                 state_dir,

@@ -140,6 +140,12 @@ pub struct Source {
     pub company: String,
     /// Endpoint URL (public JSON; no auth, REQ-5).
     pub url: String,
+    /// Scan cadence: "daily" (default), "weekly", or "monthly". A source
+    /// is fetched when due: daily sources every run; weekly sources when
+    /// the last fetch was in a previous ISO week; monthly when in a
+    /// previous calendar month. Overdue sources always run (--all too).
+    #[serde(default = "default_cadence")]
+    pub cadence: String,
     /// Body parser to apply.
     pub format: SourceFormat,
     /// Fetch-surface class (REQ-5): `scrape` (default) enforces the
@@ -524,6 +530,10 @@ fn substitute_today(url: &str, today: &str) -> Result<String> {
     }
     out.push_str(rest);
     Ok(out)
+}
+
+fn default_cadence() -> String {
+    "daily".to_string()
 }
 
 #[cfg(test)]
