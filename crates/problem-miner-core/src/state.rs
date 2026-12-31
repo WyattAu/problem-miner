@@ -225,6 +225,25 @@ pub fn load_index(path: &Path) -> Result<Option<FindingsIndex>> {
     load_envelope(path, INDEX_KIND)
 }
 
+/// Save the run's per-source aperture counters (atomic, envelope
+/// `problemminer.scan-counters.v1`).
+///
+/// # Errors
+///
+/// [`Error::State`] on envelope or write failure.
+pub fn save_counters(path: &Path, counters: &crate::run::ScanCounters) -> Result<()> {
+    save_envelope(path, COUNTERS_KIND, counters)
+}
+
+/// Load scan counters; policy as [`load_crawl`].
+///
+/// # Errors
+///
+/// [`Error::State`] when the file is not a counters envelope.
+pub fn load_counters(path: &Path) -> Result<Option<crate::run::ScanCounters>> {
+    load_envelope(path, COUNTERS_KIND)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -366,23 +385,4 @@ mod tests {
         assert_eq!(loaded, index);
         let _ = std::fs::remove_file(&path);
     }
-}
-
-/// Save the run's per-source aperture counters (atomic, envelope
-/// `problemminer.scan-counters.v1`).
-///
-/// # Errors
-///
-/// [`Error::State`] on envelope or write failure.
-pub fn save_counters(path: &Path, counters: &crate::run::ScanCounters) -> Result<()> {
-    save_envelope(path, COUNTERS_KIND, counters)
-}
-
-/// Load scan counters; policy as [`load_crawl`].
-///
-/// # Errors
-///
-/// [`Error::State`] when the file is not a counters envelope.
-pub fn load_counters(path: &Path) -> Result<Option<crate::run::ScanCounters>> {
-    load_envelope(path, COUNTERS_KIND)
 }
