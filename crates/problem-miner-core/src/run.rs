@@ -100,6 +100,25 @@ pub struct ScanCounters {
     pub sources: Vec<SourceFlow>,
 }
 
+/// Counters to persist after a run: a run that fetched nothing (every
+/// source skipped as not-due) keeps the previous gauge instead of erasing
+/// the day's aperture (2027-01-02: a second same-day run overwrote the
+/// counters with an empty source list).
+pub fn counters_to_persist(
+    previous: Option<ScanCounters>,
+    generated_at: String,
+    flow: Vec<SourceFlow>,
+) -> Option<ScanCounters> {
+    if flow.is_empty() {
+        previous
+    } else {
+        Some(ScanCounters {
+            generated_at,
+            sources: flow,
+        })
+    }
+}
+
 /// Load-or-default state files (REQ-7: loud starts).
 fn load_state(state_dir: &Path) -> Result<(CrawlState, FindingsIndex)> {
     let crawl =
@@ -187,13 +206,11 @@ pub async fn run(opts: &RunOpts) -> Result<RunReport> {
     let picks = select_top_n(&index, opts.cap, &today);
     emit_digests(opts, &cfg, &mut index, picks, &mut report)?;
 
-    crate::state::save_counters(
-        &opts.state_dir.join("problemminer.scan-counters.v1.json"),
-        &crate::run::ScanCounters {
-            generated_at: ids::now_rfc3339(),
-            sources: report.flow.clone(),
-        },
-    )?;
+    let counters_path = opts.state_dir.join("problemminer.scan-counters.v1.json");
+    let previous = crate::state::load_counters(&counters_path)?;
+    if let Some(counters) = counters_to_persist(previous, ids::now_rfc3339(), report.flow.clone()) {
+        crate::state::save_counters(&counters_path, &counters)?;
+    }
     state::save_crawl(
         &opts.state_dir.join("problemminer.crawl-state.v1.json"),
         &crawl,
@@ -653,6 +670,38 @@ mod tests {
         // monthly: due at 28+
         assert!(cadence_due("monthly", Some("2026-12-01"), "2026-12-31"));
         assert!(!cadence_due("monthly", Some("2026-12-10"), "2026-12-31"));
+    }
+
+    #[test]
+    fn empty_flow_keeps_previous_counters() {
+        let prev = ScanCounters {
+            generated_at: "2027-01-02T07:00:00Z".into(),
+            sources: vec![SourceFlow {
+                source: "cfs-tender-rolling-7-0".into(),
+                class: "tender".into(),
+                scanned: 9,
+                matched: 0,
+                new_findings: 0,
+            }],
+        };
+        // all-sources-skipped run: previous gauge preserved
+        let kept = counters_to_persist(Some(prev.clone()), "2027-01-02T08:10:00Z".into(), vec![]);
+        assert_eq!(kept, Some(prev.clone()));
+        // nothing to preserve: no file written
+        assert_eq!(
+            counters_to_persist(None, "2027-01-02T08:10:00Z".into(), vec![]),
+            None
+        );
+        // a run that fetched something replaces the gauge
+        let flow = vec![SourceFlow {
+            source: "hn-grafana-pain".into(),
+            class: "manual-workaround".into(),
+            scanned: 40,
+            matched: 6,
+            new_findings: 2,
+        }];
+        let next = counters_to_persist(Some(prev), "2027-01-02T08:10:00Z".into(), flow.clone());
+        assert_eq!(next.unwrap().sources, flow);
     }
 
     fn finding(
