@@ -277,3 +277,7 @@ reason = "public JSON endpoints 403 unauthenticated fetches from this network cl
 [[disabled]]
 id = "lever-acme-jobs"
 reason = "format=lever_jobs not implemented in v1; api.lever.co is API-class (kind=api) when it lands, but there is no v1 parser — placeholder for a future real company id"
+
+[[disabled]]
+id = "trustpilot-reviews"
+reason = "robots.txt on www.trustpilot.com and uk.trustpilot.com disallows /reviews/ and /review/*/transparency (verified 2027-01-02); review-source class deferred — no robots-allowed review feed identified yet"
