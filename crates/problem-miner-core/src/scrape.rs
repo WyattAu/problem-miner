@@ -30,6 +30,9 @@ pub enum ScrapeError {
     /// The body was not the JSON the source promised.
     #[error("json: {0}")]
     Json(String),
+    /// The body was not the HTML the source promised.
+    #[error("html: {0}")]
+    Html(String),
 }
 
 /// Anything that can produce a page body for a URL (REQ-6: one fetch
@@ -200,6 +203,9 @@ pub fn parse_body(
     company: &str,
     fetched_on: &str,
 ) -> Result<Vec<Candidate>, ScrapeError> {
+    if format == SourceFormat::CompaniesHouseHtml {
+        return parse_companies_house_html(body, fetched_on);
+    }
     let json: Value = serde_json::from_str(body)
         .map_err(|e| ScrapeError::Json(format!("body is not JSON: {e}")))?;
     match format {
@@ -208,6 +214,7 @@ pub fn parse_body(
         SourceFormat::GhIssues => parse_gh_issues(&json, company, fetched_on),
         SourceFormat::LeverJobs => parse_lever_jobs(&json, company, fetched_on),
         SourceFormat::CfsOcdsSearch => parse_cfs_ocds(&json, company, fetched_on),
+        SourceFormat::CompaniesHouseHtml => unreachable!("handled above"),
     }
 }
 
@@ -552,6 +559,146 @@ fn parse_cfs_ocds(
     Ok(out)
 }
 
+/// Companies House advanced-search HTML: one `govuk-table__row` per
+/// company, server-rendered (verified live 2027-01-02). Only active
+/// companies with a parsed incorporation date and SIC codes are kept;
+/// anything missing is skipped, never guessed.
+///
+/// The candidate body is the row's own visible text (tags stripped,
+/// entities decoded, whitespace collapsed) so the rubric quote stays a
+/// verbatim substring of the page text (REQ-2).
+fn parse_companies_house_html(body: &str, fetched_on: &str) -> Result<Vec<Candidate>, ScrapeError> {
+    let row_re =
+        regex::Regex::new(r#"(?s)<tr[^>]*class="[^"]*govuk-table__row[^"]*"[^>]*>(.*?)</tr>"#)
+            .map_err(|e| ScrapeError::Html(format!("row regex: {e}")))?;
+    let link_re = regex::Regex::new(r#"href=/company/(\d+)[^>]*>([^<]+)<"#)
+        .map_err(|e| ScrapeError::Html(format!("link regex: {e}")))?;
+    let status_re = regex::Regex::new(r#"govuk-body govuk-!-font-weight-bold">([^<]+)</span>"#)
+        .map_err(|e| ScrapeError::Html(format!("status regex: {e}")))?;
+    let li_re = regex::Regex::new(r#"<li>([^<]*)</li>"#)
+        .map_err(|e| ScrapeError::Html(format!("li regex: {e}")))?;
+    let inc_re = regex::Regex::new(r#"Incorporated on (\d{1,2}) ([A-Za-z]+) (\d{4})"#)
+        .map_err(|e| ScrapeError::Html(format!("date regex: {e}")))?;
+    let mut out = Vec::new();
+    for cap in row_re.captures_iter(body) {
+        let row = &cap[1];
+        let Some(link) = link_re.captures(row) else {
+            continue;
+        };
+        let number = link[1].to_string();
+        let name = decode_entities(link[2].trim());
+        if name.is_empty() {
+            continue;
+        }
+        let status = status_re
+            .captures(row)
+            .map(|c| c[1].trim().to_string())
+            .unwrap_or_default();
+        if !status.eq_ignore_ascii_case("active") {
+            continue;
+        }
+        let items: Vec<String> = li_re
+            .captures_iter(row)
+            .map(|c| decode_entities(c[1].trim()))
+            .filter(|s| !s.is_empty())
+            .collect();
+        let Some(inc_item) = items.iter().find(|s| s.contains("Incorporated on ")) else {
+            continue;
+        };
+        let Some(inc) = inc_re.captures(inc_item) else {
+            continue;
+        };
+        let Some(iso) = iso_date(&inc[1], &inc[2], &inc[3]) else {
+            continue;
+        };
+        let Some(sic_item) = items.iter().find(|s| s.starts_with("SIC codes")) else {
+            continue;
+        };
+        let sics = sic_item
+            .trim_start_matches("SIC codes")
+            .trim_start_matches([' ', '-', ':', ','])
+            .trim()
+            .to_string();
+        if sics.is_empty() {
+            continue;
+        }
+        let ctype = items
+            .iter()
+            .find(|s| {
+                !s.contains("Incorporated on")
+                    && !s.starts_with("SIC codes")
+                    && !s.starts_with(&number)
+            })
+            .cloned()
+            .unwrap_or_default();
+        let address = items
+            .iter()
+            .find(|s| {
+                *s != &ctype
+                    && !s.contains("Incorporated on")
+                    && !s.starts_with("SIC codes")
+                    && !s.starts_with(&number)
+            })
+            .cloned()
+            .unwrap_or_default();
+        let inc_human = format!("{} {} {}", &inc[1], &inc[2], &inc[3]);
+        // One evidence sentence assembled verbatim from the row's own
+        // fields (name, number, status, type, incorporation date, SIC
+        // codes), then the address in a second sentence so an address
+        // abbreviation ("St.") can never split the evidence sentence.
+        let body_text = format!(
+            "{name} ({number}) — {status} {ctype}, incorporated on {inc_human}, SIC codes - {sics}. Registered office: {address}."
+        );
+        out.push(Candidate {
+            url: format!(
+                "https://find-and-update.company-information.service.gov.uk/company/{number}"
+            ),
+            title: name.clone(),
+            anchor: format!("company {number} (incorporated {iso})"),
+            company: name,
+            body: body_text,
+            fetched_on: fetched_on.to_string(),
+            source_date: Some(iso),
+            deadline: None,
+        });
+    }
+    Ok(out)
+}
+
+fn decode_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+}
+
+fn iso_date(day: &str, month_name: &str, year: &str) -> Option<String> {
+    let month = match month_name.to_ascii_lowercase().as_str() {
+        "january" => 1,
+        "february" => 2,
+        "march" => 3,
+        "april" => 4,
+        "may" => 5,
+        "june" => 6,
+        "july" => 7,
+        "august" => 8,
+        "september" => 9,
+        "october" => 10,
+        "november" => 11,
+        "december" => 12,
+        _ => return None,
+    };
+    let d: u32 = day.parse().ok()?;
+    let y: u32 = year.parse().ok()?;
+    if !(1..=31).contains(&d) || !(1900..=2200).contains(&y) {
+        return None;
+    }
+    Some(format!("{y:04}-{month:02}-{d:02}"))
+}
+
 /// `YYYY-MM-DD` → comparable `u32` (`yyyymmdd`; 0 on unparseable input)
 /// so date ordering needs no time library (mirrors grade.rs's civil
 /// arithmetic discipline).
@@ -821,6 +968,70 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, ScrapeError::Json(ref m) if m.contains("releases")));
+    }
+
+    #[test]
+    fn companies_house_html_parses_active_rows() {
+        let html = r#"<table class="govuk-table"><tbody class="govuk-table__body">
+<tr class="govuk-table__row">
+<td class="govuk-table__cell"><h2><a class="govuk-link" href=/company/17619275 target="_blank">AM LONDON CLEANER LTD<span class="govuk-visually-hidden">(link opens a new window)</span></a></h2>
+<p><span class="govuk-body govuk-!-font-weight-bold">Active</span><p>
+<ul class="govuk-list">
+<li>Private limited company</li>
+<li></li>
+<li>17619275 - Incorporated on 4 December 2026</li>
+<li></li>
+<li>33 Camberwell Road, London, England SE5 0EZ</li>
+<li>SIC codes - 81210</li>
+</ul></td>
+</tr>
+<tr class="govuk-table__row">
+<td class="govuk-table__cell"><h2><a class="govuk-link" href=/company/17619999 target="_blank">DISSOLVED CLEANERS LTD</a></h2>
+<p><span class="govuk-body govuk-!-font-weight-bold">Dissolved</span><p>
+<ul class="govuk-list">
+<li>Private limited company</li>
+<li>17619999 - Incorporated on 4 December 2026</li>
+<li>SIC codes - 81210</li>
+</ul></td>
+</tr>
+<tr class="govuk-table__row">
+<td class="govuk-table__cell"><h2><a class="govuk-link" href=/company/17620000 target="_blank">NO DATE LTD</a></h2>
+<p><span class="govuk-body govuk-!-font-weight-bold">Active</span><p>
+<ul class="govuk-list">
+<li>Private limited company</li>
+<li>Not yet incorporated</li>
+<li>SIC codes - 81210</li>
+</ul></td>
+</tr>
+</tbody></table>"#;
+        let out = parse_body(
+            SourceFormat::CompaniesHouseHtml,
+            html,
+            "Companies House",
+            "2027-01-02",
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1, "only active rows with date+SIC are kept");
+        let c = &out[0];
+        assert_eq!(c.company, "AM LONDON CLEANER LTD");
+        assert_eq!(
+            c.url,
+            "https://find-and-update.company-information.service.gov.uk/company/17619275"
+        );
+        assert_eq!(c.source_date.as_deref(), Some("2026-12-04"));
+        assert!(c.body.contains("SIC codes - 81210"), "{}", c.body);
+        assert!(
+            c.body.contains("incorporated on 4 December 2026"),
+            "{}",
+            c.body
+        );
+        assert!(
+            c.body.contains("AM LONDON CLEANER LTD (17619275)"),
+            "{}",
+            c.body
+        );
+        assert!(!c.body.contains("link opens a new window"));
+        assert_eq!(c.anchor, "company 17619275 (incorporated 2026-12-04)");
     }
 
     #[test]

@@ -243,6 +243,28 @@ url = "https://www.contractsfinder.service.gov.uk/Published/Notices/OCDS/Search?
 format = "cfs_ocds_search"
 kind = "api"            # documented public read API: robots gate bypassed only (see header)
 
+# ── registry-delta (REQ-1 fifth class, 2027-01-02): Companies House
+#    new incorporations in SIC 81210 (General cleaning of buildings).
+#    Source: the public advanced-search HTML (server-rendered, no auth,
+#    robots.txt returns 404 = unrestricted under the robots protocol;
+#    verified live 2027-01-02: 410 active SIC-81210 incorporations in
+#    Dec 2026). The form takes separate day/month/year fields, hence the
+#    {{today-Nd:day|:month|:year}} tokens. `fresh = true`: the rolling
+#    window slides daily, so every run starts at page 1 and no cursor
+#    is persisted; max_pages = 2 (40 rows) covers a 2-day window (~26
+#    rows) with overlap, so one missed run cannot drop a day.
+#    volume: ~13 new companies/day; graded 0.4 (registry event, not
+#    stated pain) so higher-evidence classes fill the digest cap first.
+
+[[sources]]
+id = "ch-registry-cleaning-81210"
+class = "registry-delta"
+company = "Companies House"
+url = "https://find-and-update.company-information.service.gov.uk/advanced-search/get-results?companyNameIncludes=&companyNameExcludes=&registeredOfficeAddress=&incorporationFromDay={{today-1d:day}}&incorporationFromMonth={{today-1d:month}}&incorporationFromYear={{today-1d:year}}&incorporationToDay={{today:day}}&incorporationToMonth={{today:month}}&incorporationToYear={{today:year}}&sicCodes=81210&status=active"
+format = "companies_house_html"
+max_pages = 2
+fresh = true
+
 # ── explicitly disabled targets (REQ-5: a disablement is a recorded
 #    decision with its reason, never a silent omission; these are
 #    unreachable by deny-by-default — move to [[sources]] only when

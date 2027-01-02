@@ -3,10 +3,10 @@
 //!
 //! Deny-by-default: only entries in `sources.toml` are reachable; the
 //! hard deny list (`deny.toml`) overrides any entry (checked in
-//! [`crate::compliance`]). v1.1 knows exactly four source classes (the
-//! fourth, `tender`, resolved 2026-12-26 — UK public procurement,
-//! need-radar spec §6 note 5); an unknown class fails the load with a
-//! named reason.
+//! [`crate::compliance`]). v1.1 knows exactly five source classes (the
+//! fourth, `tender`, resolved 2026-12-26 — UK public procurement; the
+//! fifth, `registry-delta`, resolved 2027-01-02 — Companies House new
+//! incorporations); an unknown class fails the load with a named reason.
 
 use crate::error::{Error, Result};
 use serde::Deserialize;
@@ -41,6 +41,12 @@ pub enum SourceClass {
     /// the ladder carries ([`crate::grade::GradeRow::Tender`] 0.8 was
     /// in the ladder from day one). The buyer is the authority itself.
     Tender,
+    /// Newly incorporated companies in a target SIC code from the public
+    /// Companies House register (advanced search HTML, 2027-01-02): a
+    /// registry event at the exact moment a business is being set up —
+    /// the formalisation/VAT/billing decision window. Not a stated
+    /// problem: graded below stated pain ([`crate::grade::GradeRow::RegistryDelta`]).
+    RegistryDelta,
 }
 
 impl SourceClass {
@@ -52,15 +58,17 @@ impl SourceClass {
             SourceClass::ComplaintThread => "complaint-thread",
             SourceClass::PublicTracker => "public-tracker",
             SourceClass::Tender => "tender",
+            SourceClass::RegistryDelta => "registry-delta",
         }
     }
 
     /// All classes in stable order.
-    pub const ALL: [SourceClass; 4] = [
+    pub const ALL: [SourceClass; 5] = [
         SourceClass::ComplaintThread,
         SourceClass::JobPosting,
         SourceClass::PublicTracker,
         SourceClass::Tender,
+        SourceClass::RegistryDelta,
     ];
 }
 
@@ -83,6 +91,12 @@ pub enum SourceFormat {
     /// 2026-12-26). The endpoint filters server-side by date window +
     /// stage only; CPV/text selection happens in the tender rubric.
     CfsOcdsSearch,
+    /// Companies House advanced-search HTML results
+    /// (`/advanced-search/get-results`): one table row per company;
+    /// server-rendered, public, no auth (verified live 2027-01-02).
+    /// Date window + SIC code filter server-side; the registry rubric
+    /// selects the target SIC.
+    CompaniesHouseHtml,
 }
 
 /// Fetch-surface class of a source: which REQ-5 gates apply.
@@ -156,6 +170,12 @@ pub struct Source {
     /// Pages to walk per run (pagination cursor, REQ-7). Default 1.
     #[serde(default = "default_max_pages")]
     pub max_pages: u32,
+    /// Rolling-window sources start from page 1 on every run and do not
+    /// persist a pagination cursor: the window slides, so a cursor from
+    /// yesterday points into a different result set. Default false
+    /// (deep-crawl sources resume where the last run stopped).
+    #[serde(default)]
+    pub fresh: bool,
 }
 
 fn default_max_pages() -> u32 {
@@ -487,8 +507,11 @@ fn civil_from_days(days: i64) -> String {
 
 /// Substitutes rolling date tokens in a source URL against `today`
 /// (`YYYY-MM-DD`): `{{today}}` → today, `{{today-Nd}}` → today − N days
-/// (N = 0..=400). Unknown tokens fail closed with a named error — a
-/// silently-unsubstituted URL would fetch a wrong window forever.
+/// (N = 0..=400). An optional `:day`, `:month` or `:year` suffix emits
+/// the date component (e.g. `{{today-7d:month}}` → `12`) for forms that
+/// take separate date fields (Companies House advanced search). Unknown
+/// tokens fail closed with a named error — a silently-unsubstituted URL
+/// would fetch a wrong window forever.
 ///
 /// # Errors
 /// [`Error::Config`] for unterminated/unknown tokens or bad offsets.
@@ -506,9 +529,13 @@ fn substitute_today(url: &str, today: &str) -> Result<String> {
         out.push_str(&rest[..start]);
         let token = &rest[start..end];
         let inner = &token[2..token.len() - 2];
-        if inner == "today" {
-            out.push_str(today);
-        } else if let Some(off) = inner
+        let (expr, part) = match inner.rsplit_once(':') {
+            Some((e, p @ ("day" | "month" | "year"))) => (e, Some(p)),
+            _ => (inner, None),
+        };
+        let date = if expr == "today" {
+            today.to_string()
+        } else if let Some(off) = expr
             .strip_prefix("today-")
             .and_then(|s| s.strip_suffix('d'))
         {
@@ -520,11 +547,17 @@ fn substitute_today(url: &str, today: &str) -> Result<String> {
                     "offset out of range in {token} (0..=400)"
                 )));
             }
-            out.push_str(&civil_from_days(base - n));
+            civil_from_days(base - n)
         } else {
             return Err(Error::Config(format!(
-                "unknown token {token} in url: {url} (supported: {{{{today}}}}, {{{{today-Nd}}}})"
+                "unknown token {token} in url: {url} (supported: {{{{today}}}}, {{{{today-Nd}}}}, with optional :day/:month/:year)"
             )));
+        };
+        match part {
+            Some("year") => out.push_str(&date[..4]),
+            Some("month") => out.push_str(&date[5..7]),
+            Some("day") => out.push_str(&date[8..10]),
+            _ => out.push_str(&date),
         }
         rest = &rest[end..];
     }
@@ -590,6 +623,15 @@ format = "hn_search"
         assert_eq!(
             substitute_today("https://plain.example/no-tokens", "2026-12-27").unwrap(),
             "https://plain.example/no-tokens"
+        );
+        // Date-component suffixes for multi-field forms.
+        assert_eq!(
+            substitute_today(
+                "https://x/?fromDay={{today-7d:day}}&fromMonth={{today-7d:month}}&fromYear={{today-7d:year}}&toDay={{today:day}}&toMonth={{today:month}}&toYear={{today:year}}",
+                "2027-01-02",
+            )
+            .unwrap(),
+            "https://x/?fromDay=26&fromMonth=12&fromYear=2026&toDay=02&toMonth=01&toYear=2027"
         );
     }
 
@@ -661,6 +703,20 @@ regex = "cleaning services"
 "#
                 .into(),
             ),
+            (
+                "rubric/registry-delta.toml".into(),
+                r#"
+risk_value = 0.2
+risk_note = "public Companies House register data"
+
+[[patterns]]
+id = "registry-cleaning-company"
+label = "registry-delta: newly incorporated cleaning company"
+tier = "base"
+regex = "sic codes - 81210"
+"#
+                .into(),
+            ),
         ];
         files.extend(
             extra_files
@@ -728,6 +784,31 @@ kind = "api"
         assert_eq!(cfg.sources[1].class.as_str(), "tender");
         assert_eq!(cfg.sources[1].format, SourceFormat::CfsOcdsSearch);
         assert_eq!(cfg.rubric(SourceClass::Tender).patterns.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn registry_delta_class_parses_as_fifth_class() {
+        let dir = full_dir(
+            r#"
+[[sources]]
+id = "ch-registry"
+class = "registry-delta"
+company = "Companies House"
+url = "https://find-and-update.company-information.service.gov.uk/advanced-search/get-results?sicCodes=81210&page=1"
+format = "companies_house_html"
+fresh = true
+max_pages = 2
+"#,
+            &[],
+        );
+        let cfg = Config::load(&dir).unwrap();
+        assert_eq!(cfg.sources[1].class, SourceClass::RegistryDelta);
+        assert_eq!(cfg.sources[1].class.as_str(), "registry-delta");
+        assert_eq!(cfg.sources[1].format, SourceFormat::CompaniesHouseHtml);
+        assert!(cfg.sources[1].fresh);
+        assert_eq!(cfg.sources[1].max_pages, 2);
+        assert_eq!(cfg.rubric(SourceClass::RegistryDelta).patterns.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

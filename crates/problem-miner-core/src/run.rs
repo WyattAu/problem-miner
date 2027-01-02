@@ -337,7 +337,14 @@ async fn run_source(
     }
 
     // Pagination cursor: resume where the last run stopped (REQ-7).
-    let mut page = crawl.cursors.get(&source.id).map(|c| c.page).unwrap_or(1);
+    // Rolling-window sources (`fresh = true`) always start at page 1:
+    // the window slid since yesterday, so an old cursor points into a
+    // different result set.
+    let mut page = if source.fresh {
+        1
+    } else {
+        crawl.cursors.get(&source.id).map(|c| c.page).unwrap_or(1)
+    };
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut pages_done = 0;
     while pages_done < opts.page_budget.max(1) && pages_done < source.max_pages.max(1) {
@@ -403,19 +410,27 @@ async fn run_source(
 
         // Exhausted this source's pagination → clear the cursor so the
         // next run starts fresh; otherwise persist it for resume.
-        if on_page == 0 || page >= 20 {
+        // Fresh (rolling-window) sources never persist a cursor.
+        if source.fresh {
+            if on_page == 0 {
+                break;
+            }
+            page += 1;
+            pages_done += 1;
+        } else if on_page == 0 || page >= 20 {
             crawl.cursors.remove(&source.id);
             break;
+        } else {
+            page += 1;
+            pages_done += 1;
+            crawl.cursors.insert(
+                source.id.clone(),
+                Cursor {
+                    page,
+                    updated_at: ids::now_rfc3339(),
+                },
+            );
         }
-        page += 1;
-        pages_done += 1;
-        crawl.cursors.insert(
-            source.id.clone(),
-            Cursor {
-                page,
-                updated_at: ids::now_rfc3339(),
-            },
-        );
     }
 
     // Rubric quote-or-reject + change detection → findings.
@@ -810,6 +825,7 @@ regex = "we (built|maintain) (it|our) in.house"
             "job-posting",
             "public-tracker",
             "tender",
+            "registry-delta",
         ] {
             std::fs::write(dir.join(format!("config/rubric/{c}.toml")), rub).unwrap();
         }
@@ -986,6 +1002,7 @@ regex = "we (built|maintain) (it|our) in.house"
             "job-posting",
             "public-tracker",
             "tender",
+            "registry-delta",
         ] {
             std::fs::write(dir.join(format!("config/rubric/{c}.toml")), rub).unwrap();
         }
@@ -1014,6 +1031,7 @@ regex = "we (built|maintain) (it|our) in.house"
             "job-posting",
             "public-tracker",
             "tender",
+            "registry-delta",
         ] {
             std::fs::write(
                 dir.join(format!("config/rubric/{c}.toml")),

@@ -175,11 +175,13 @@ fn rationale(input: &DigestInput) -> Vec<String> {
         "{}'s {} at {} matches the `{}` problem pattern ({}).",
         f.company, class, f.anchor, f.pattern_id, input.matched.label
     ));
-    out.push(
-        "The quoted sentence is verbatim source text — quote-or-reject (REQ-2): \
-         digests without a resolvable verbatim quote are dropped, never guessed."
-            .to_string(),
-    );
+    if f.class != crate::config::SourceClass::RegistryDelta {
+        out.push(
+            "The quoted sentence is verbatim source text — quote-or-reject (REQ-2): \
+             digests without a resolvable verbatim quote are dropped, never guessed."
+                .to_string(),
+        );
+    }
     if f.class == crate::config::SourceClass::Tender {
         // 2026-12-26 tender facts: the quote comes from the published
         // notice; the buyer is the procuring authority with the budget
@@ -189,6 +191,27 @@ fn rationale(input: &DigestInput) -> Vec<String> {
              money already allocated by the authority itself, evidence row 0.8. \
              time_to_money follows the published close date: within 30 days → 1.0, \
              further out → 0.5; expired tenders are never digested."
+                .to_string(),
+        );
+    }
+    if f.class == crate::config::SourceClass::RegistryDelta {
+        // 2027-01-02 registry-delta facts: a Companies House
+        // incorporation is a real public event, not a stated problem —
+        // the need is inferred from the life event (new business
+        // setting up VAT/MTD, bookkeeping and billing).
+        out.push(
+            "The quoted row is assembled verbatim from the register row's own \
+             fields (name, number, status, incorporation date, SIC codes) — \
+             quote-or-reject (REQ-2): rows without a resolvable quote are \
+             dropped, never guessed."
+                .to_string(),
+        );
+        out.push(
+            "This is a Companies House registry event (Find and update company \
+             information): a newly incorporated company in a cleaning SIC code. \
+             The event is real and public, but no need is stated — the \
+             formalisation/VAT/billing demand is inferred from the life event, \
+             so the evidence row is 0.4, below stated pain."
                 .to_string(),
         );
     }

@@ -1,0 +1,22 @@
+# Registry-delta class rubric (REQ-1 fifth class, 2027-01-02).
+#
+# Source: Companies House advanced-search HTML (public, no auth,
+# robots.txt 404 = unrestricted under the robots protocol; verified
+# live 2027-01-02). The server filters by incorporation date window +
+# SIC code; this rubric selects the target SIC from the row's visible
+# text. A newly incorporated cleaning company is a registry event, not
+# a stated problem: evidence row 0.4 (below stated pain), buyer = the
+# newly incorporated company itself.
+#
+# Label carries the "registry-delta: " prefix so the digest heading is
+# "<Company> — registry-delta: newly incorporated cleaning company".
+
+risk_value = 0.2
+risk_note = "public Companies House register data (Find and update company information, OGL)"
+
+[[patterns]]
+id = "registry-cleaning-company"
+label = "registry-delta: newly incorporated cleaning company"
+tier = "base"
+# SIC 81210 = General cleaning of buildings (the diarista/cleaning ICP).
+regex = "sic codes - [0-9, ]*\\b81210\\b"

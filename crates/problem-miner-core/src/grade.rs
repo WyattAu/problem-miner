@@ -27,6 +27,11 @@ pub enum GradeRow {
     /// Never emitted by the rubric (quote-or-reject, REQ-2) and never
     /// steps up under corroboration.
     Guess,
+    /// Companies House registry event (newly incorporated company in a
+    /// target SIC code, 2027-01-02): the event is real and public, but
+    /// no need is stated — the formalisation/billing demand is inferred
+    /// from the life event, so it sits below stated pain (0.4).
+    RegistryDelta,
     /// Forum complaint / tracker issue, pain stated without a named
     /// replacement.
     PainStated,
@@ -52,6 +57,7 @@ impl GradeRow {
     pub const fn value(self) -> f64 {
         match self {
             GradeRow::Guess => 0.3,
+            GradeRow::RegistryDelta => 0.4,
             GradeRow::PainStated => 0.5,
             GradeRow::ReplacementGap => 0.6,
             GradeRow::JobPosting => 0.7,
@@ -67,6 +73,7 @@ impl GradeRow {
     pub const fn label(self) -> &'static str {
         match self {
             GradeRow::Guess => "guess",
+            GradeRow::RegistryDelta => "registry-delta",
             GradeRow::PainStated => "pain stated",
             GradeRow::ReplacementGap => "replacement gap",
             GradeRow::JobPosting => "job-posting",
@@ -84,6 +91,7 @@ impl GradeRow {
         match self {
             GradeRow::Guess => GradeRow::Guess,
             GradeRow::HiringToBuild => GradeRow::HiringToBuild,
+            GradeRow::RegistryDelta => GradeRow::PainStated,
             GradeRow::PainStated => GradeRow::ReplacementGap,
             GradeRow::ReplacementGap => GradeRow::JobPosting,
             GradeRow::JobPosting => GradeRow::Tender,
@@ -218,6 +226,9 @@ pub enum BuyerScope {
     /// money already allocated by that exact organisation
     /// (HiringCompany-equivalent, factor 1.0).
     ProcuringAuthority,
+    /// Registry delta: the newly incorporated company itself — the
+    /// life event names the exact organisation (factor 1.0).
+    NewlyIncorporated,
 }
 
 /// Buyer factor per scope.
@@ -225,9 +236,10 @@ pub enum BuyerScope {
 pub const fn buyer_factor(scope: BuyerScope) -> f64 {
     match scope {
         BuyerScope::VendorDownstream => 0.8,
-        BuyerScope::CommentingTeam | BuyerScope::HiringCompany | BuyerScope::ProcuringAuthority => {
-            1.0
-        }
+        BuyerScope::CommentingTeam
+        | BuyerScope::HiringCompany
+        | BuyerScope::ProcuringAuthority
+        | BuyerScope::NewlyIncorporated => 1.0,
     }
 }
 
@@ -239,6 +251,7 @@ pub const fn buyer_scope(class: crate::config::SourceClass) -> BuyerScope {
         crate::config::SourceClass::ComplaintThread => BuyerScope::CommentingTeam,
         crate::config::SourceClass::JobPosting => BuyerScope::HiringCompany,
         crate::config::SourceClass::Tender => BuyerScope::ProcuringAuthority,
+        crate::config::SourceClass::RegistryDelta => BuyerScope::NewlyIncorporated,
     }
 }
 
@@ -251,6 +264,9 @@ pub const fn buyer_label(scope: BuyerScope) -> &'static str {
         BuyerScope::HiringCompany => "the company itself",
         BuyerScope::ProcuringAuthority => {
             "the procuring authority itself (tender buyer = the authority)"
+        }
+        BuyerScope::NewlyIncorporated => {
+            "the newly incorporated company itself (registry-delta names the company)"
         }
     }
 }
@@ -322,6 +338,9 @@ pub fn base_row(class: SourceClass, tier: crate::config::Tier) -> GradeRow {
         // A tender is money already allocated: the row, whatever the
         // matched pattern's tier (2026-12-26).
         (SourceClass::Tender, _) => GradeRow::Tender,
+        // A registry event is real but does not state a need; the row
+        // sits below stated pain regardless of pattern tier.
+        (SourceClass::RegistryDelta, _) => GradeRow::RegistryDelta,
     }
 }
 
